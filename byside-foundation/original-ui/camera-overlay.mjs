@@ -133,7 +133,7 @@ export function mountCameraOverlay({root, liveUI, restoreProjection, output, phy
     if(!validQuad(points,500)){points=[];message('四角无效，请重新圈定，按顺时针选择且不要交叉。');drawGuides();return;}
     try{const found=detectWhitePaper(window.cv,sampleFrame());beginTracking(points,Boolean(found),found);points=[];drawGuides();}catch{tracker?.destroy();tracker=null;message('无法开始追踪，请重新圈定桌面。');}
   });
-  root.addEventListener('pointerdown',e=>{if(!tracking||!quad)return;try{const inv=planeTransform(quad.map(toScreen),[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]);const p=transformPoint(inv,{x:e.clientX,y:e.clientY});drag={dx:p.x-position.x,dy:p.y-position.y};root.setPointerCapture(e.pointerId);e.preventDefault();}catch{}});
+  root.addEventListener('pointerdown',e=>{if(!tracking||!quad||e.target.closest('[data-projection-cell]'))return;try{const inv=planeTransform(quad.map(toScreen),[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]);const p=transformPoint(inv,{x:e.clientX,y:e.clientY});drag={dx:p.x-position.x,dy:p.y-position.y};root.setPointerCapture(e.pointerId);e.preventDefault();}catch{}});
   root.addEventListener('pointermove',e=>{if(!drag||!quad)return;try{const inv=planeTransform(quad.map(toScreen),[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]);const p=transformPoint(inv,{x:e.clientX,y:e.clientY});position.x=clamp(p.x-drag.dx,0,1-position.scale);position.y=clamp(p.y-drag.dy,0,1-position.scale);render();}catch{}});
   root.addEventListener('pointerup',()=>{if(drag){drag=null;savePosition();}});root.addEventListener('pointercancel',()=>{drag=null;savePosition();});
   sizing.addEventListener('input',()=>{position.scale=Number(sizing.value);position.x=clamp(position.x,0,1-position.scale);position.y=clamp(position.y,0,1-position.scale);savePosition();render();});

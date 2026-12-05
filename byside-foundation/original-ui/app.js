@@ -29,7 +29,7 @@ import {
     speakAsync,
     stopSpeaking
 } from './media.js';
-import {getAIConfig, saveAIConfig, clearAIConfig, requestAI, isAIConfigured} from './ai.js';
+import {getAIConfig, saveAIConfig, clearAIConfig, isAIConfigured} from './ai.js';
 import {
     DEMO_STEPS,
     getDemoState,
@@ -185,11 +185,55 @@ function characterModal() {
 }
 
 function mealModal() {
-    showModal('一起看看，这一餐。', `<div class="meal-modal-grid"><div class="meal-photo">${picture ? `<img src="${esc(picture)}" alt="待确认的餐食照片">` : `<div>${icon('camera', 40)}<p>把这一餐，留在这里</p></div>`}<div class="photo-actions">${btn('camera', '拍照', 'small secondary', 'camera')}${btn('upload-meal', '上传', 'small secondary', 'upload')}</div></div><form id="meal-form"><label class="field-label" for="meal-description">盘子里有什么？</label><textarea id="meal-description" name="description" placeholder="比如：米饭、西兰花和豆腐" maxlength="600" required></textarea><button type="button" class="text-btn" data-action="meal-voice">${icon('mic', 16)} 说出餐食内容</button><label class="field-label">确认这一餐包含</label><div class="food-checks">${['主食', '蔬菜', '蛋白质', '水果', '奶类'].map(g => `<label><input type="checkbox" name="groups" value="${g}"><span>${g}</span></label>`).join('')}</div><p class="field-hint">${isAIConfigured() ? '你可以让视觉 AI 提供参考，再自己确认记录。' : '本地体验不会自动识别图片。请确认食物内容，伙伴会据此回应。'}</p><div class="button-row">${isAIConfigured() && picture ? btn('analyze-meal', '请 AI 看看', 'secondary', 'spark') : ''}<button type="submit" class="btn primary">${icon('check')}确认并记录</button></div><p class="analysis-result" id="meal-analysis"></p></form></div>`);
+    showModal('一起看看，这一餐。', `<div class="meal-modal-grid"><div class="meal-photo">${picture ? `<img src="${esc(picture)}" alt="待确认的餐食照片">` : `<div>${icon('camera', 40)}<p>把这一餐，留在这里</p></div>`}<div class="photo-actions">${btn('camera', '拍照', 'small secondary', 'camera')}${btn('upload-meal', '上传', 'small secondary', 'upload')}</div></div><form id="meal-form"><label class="field-label" for="meal-description">盘子里有什么？</label><textarea id="meal-description" name="description" placeholder="比如：米饭、西兰花和豆腐" maxlength="600" required></textarea><button type="button" class="text-btn" data-action="meal-voice">${icon('mic', 16)} 说出餐食内容</button><label class="field-label">确认这一餐包含</label><div class="food-checks">${['主食', '蔬菜', '蛋白质', '水果', '奶类'].map(g => `<label><input type="checkbox" name="groups" value="${g}"><span>${g}</span></label>`).join('')}</div><p class="field-hint">${picture ? '点击「请 AI 看看」会将这张照片交给已配置的视觉服务。你也可以手动确认。' : '请确认食物内容，伙伴会据此回应。'}</p><div class="button-row">${picture ? btn('analyze-meal', '请 AI 看看', 'secondary', 'spark') : ''}<button type="submit" class="btn primary">${icon('check')}确认并记录</button></div><p class="analysis-result" id="meal-analysis"></p></form></div>`);
 }
 
 function mealEntryModal() {
     showModal('一起吃饭', `<p class="modal-intro">拍一张，或者选一张照片，我们一起看看这一餐。</p><div class="button-row">${btn('camera', '打开摄像头', 'primary', 'camera')}${btn('upload-meal', '上传照片', 'secondary', 'upload')}</div><p class="field-hint">摄像头画面只在当前页面显示；上传的照片也只保存在当前浏览器。</p>`);
+}
+
+const pendingMealPrefix = 'byside:pending-meal:';
+
+async function confirmMealDraft(draft) {
+    const pendingKey = pendingMealPrefix + draft.id;
+    try {
+        sessionStorage.setItem(pendingKey, JSON.stringify(draft));
+    } catch {
+        try { sessionStorage.setItem(pendingKey, JSON.stringify({...draft, image: null})); } catch {}
+    }
+    const result = await deskAction('confirm-meal', {description: draft.description, groups: draft.groups}, {
+        requestId: draft.id, signal: AbortSignal.timeout(10000),
+    });
+    saveMeal({...draft, advice: result.advice});
+    try { sessionStorage.removeItem(pendingKey); } catch {}
+    void refreshFoundation().catch(() => {});
+    return result;
+}
+
+function recoverPendingMeals() {
+    try {
+        const drafts = Object.keys(sessionStorage).filter(key => key.startsWith(pendingMealPrefix));
+        for (const key of drafts) {
+            const draft = JSON.parse(sessionStorage.getItem(key));
+            if (draft && key === pendingMealPrefix + draft.id) void confirmMealDraft(draft).catch(() => {});
+        }
+    } catch {}
+}
+
+async function deskAction(action, input, {requestId = uid(), signal} = {}) {
+    const response = await fetch(`/api/v1/extensions/desk-observation/actions/${action}`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, signal,
+        body: JSON.stringify({requestId, sessionId: 'default', input})
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.ok !== true) throw new Error(result?.message || '暂时无法连接桌面观察服务');
+    return result;
+}
+
+function speakMealAdvice(advice) {
+    if (advice && getState().sound && !realtimeVoice && !liveUI?.controller.getStatus().active) {
+        void speakAsync(advice, {onFallback: () => toast('语音合成服务暂时不可用，已改用系统语音')}).catch(() => {});
+    }
 }
 
 async function cameraModal() {
@@ -405,7 +449,7 @@ async function action(name, el) {
         case 'take-photo':
             try {
                 const v = document.querySelector('#camera-video');
-                picture = captureFrame(v);
+                picture = captureFrame(v, {maxSize: 720});
                 pictureSource = '拍照后手动确认';
                 stopCamera(v);
                 mealModal();
@@ -429,16 +473,12 @@ async function action(name, el) {
             el.disabled = true;
             el.textContent = '正在看看…';
             try {
-                const response = await requestAI({
-                    messages: [{
-                        role: 'system',
-                        content: '请根据用户提供的餐食图片，用简短中文描述可能包含的食物，说明无法确定的部分，并给出温和的一般饮食搭配建议。不要估算精确热量、营养素或进行医学诊断。请提醒用户确认。'
-                    }, {role: 'user', content: '帮我看看这顿饭。'}], imageDataUrl: picture, signal: thisAnalysis.signal
-                });
+                const result = await deskAction('analyze', {image: picture, question: '帮我看看这顿饭。'}, {signal: thisAnalysis.signal});
                 if (thisModal !== modalEpoch || !modal.open) return;
                 const out = document.querySelector('#meal-analysis');
-                if (out) out.textContent = response;
-                updateState({speech: response, mood: 'curious'});
+                const feedback = [result.message, result.advice].filter(Boolean).join(' ');
+                if (out) out.textContent = feedback;
+                if (result.mode === 'model') speakMealAdvice(feedback);
             } catch (e) {
                 if (e.name !== 'AbortError') toast(e.message);
             } finally {
@@ -628,17 +668,38 @@ document.addEventListener('submit', async e => {
         await talk(text);
     }
     if (form.id === 'meal-form') {
+        if (form.dataset.saving === 'true') return;
         const description = String(fd.get('description') || '').trim();
         if (!description) {
             toast('先告诉我，这一餐吃了什么');
             return;
         }
         pauseDemo();
-        const record = saveMeal({description, groups: fd.getAll('groups'), image: picture, source: pictureSource});
-        modal.close();
-        toast('这一餐，已经好好记住了');
-        if (getState().sound && !liveUI?.controller.getStatus().active) speakAsync(record.advice, {onFallback: () => toast('语音合成服务暂时不可用，已改用系统语音')}).catch(() => {
-        });
+        analysisAbort?.abort();
+        const input = {description, groups: fd.getAll('groups')};
+        const fingerprint = JSON.stringify(input);
+        if (form.dataset.confirmation !== fingerprint) {
+            form.dataset.confirmation = fingerprint;
+            form.dataset.requestId = uid();
+        }
+        const requestId = form.dataset.requestId;
+        const draft = {id: requestId, ...input, image: picture, source: pictureSource};
+        const submit = form.querySelector('button[type="submit"]');
+        form.dataset.saving = 'true';
+        submit.disabled = true;
+        try {
+            const result = await confirmMealDraft(draft);
+            if (form.isConnected && modal.open) {
+                modal.close();
+                toast('这一餐，已经好好记住了');
+                speakMealAdvice(result.advice);
+            }
+        } catch (e) {
+            if (form.isConnected && modal.open) toast(e.name === 'TimeoutError' ? '记录响应超时，可以用相同内容重试。' : e.message);
+        } finally {
+            form.dataset.saving = 'false';
+            submit.disabled = false;
+        }
     }
     if (form.id === 'memory-form') {
         const text = String(fd.get('text') || '').trim();
@@ -738,7 +799,7 @@ document.querySelector('#meal-upload').addEventListener('change', async e => {
     e.target.value = '';
     if (!file) return;
     try {
-        picture = await readImageFile(file);
+        picture = await readImageFile(file, {maxSize: 720});
         pictureSource = '上传后手动确认';
         const v = document.querySelector('#camera-video');
         if (v) stopCamera(v);
@@ -753,6 +814,7 @@ addEventListener('hashchange', () => {
     window.scrollTo({top: 0, behavior: 'instant'});
 });
 subscribe(render);
+recoverPendingMeals();
 subscribePresentation(() => {
     const s = getDemoCharacterState(getState());
     const bubble = document.querySelector('.scene-speech');

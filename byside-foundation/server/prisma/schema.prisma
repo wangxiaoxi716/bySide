@@ -68,3 +68,19 @@ model Device {
   capabilities String
   updatedAt    DateTime @updatedAt
 }
+
+model GameSession {
+  sessionId String  @id
+  revision  Int
+  gameId    String
+  view      String?
+}
+
+model GameCommand {
+  sessionId   String
+  requestId   String
+  fingerprint String
+  result      String
+
+  @@id([sessionId, requestId])
+}

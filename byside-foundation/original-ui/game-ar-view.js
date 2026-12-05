@@ -25,7 +25,7 @@ function chessStatus(game, kind, snapshot) {
   return game.turn === 1 ? '轮到黑棋' : snapshot?.mode === 'family' ? '轮到家人' : '轮到芽团';
 }
 
-function gomokuBoard(game) {
+function gomokuBoard(game, interactive) {
   const board = game?.board || Array(225).fill(0);
   const winning = new Set(Array.isArray(game?.winningLine) ? game.winningLine : []);
   const last = game?.moves?.at(-1)?.index;
@@ -40,14 +40,26 @@ function gomokuBoard(game) {
     const x = 14 + index % 15 * 18, y = 14 + Math.floor(index / 15) * 18;
     return `<circle class="gar-stone ${value === 1 ? 'black' : 'white'}${winning.has(index) ? ' winning' : ''}" cx="${x}" cy="${y}" r="8"/>${last === index ? `<circle class="gar-latest" cx="${x}" cy="${y}" r="2"/>` : ''}`;
   }).join('');
-  return `<div class="gar-gomoku" role="img" aria-label="同步的五子棋棋盘"><svg viewBox="0 0 280 280" aria-hidden="true"><g fill="#665b43" font-size="7" font-family="sans-serif">${labels}</g><g class="gar-lines">${lines}</g><g class="gar-stars">${stars}</g>${stones}</svg></div>`;
+  const targets = interactive && game?.turn === 1 && !game.winner && !game.draw
+    ? board.map((value, index) => value ? '' : `<circle class="gar-move-target" data-projection-cell="${index}" cx="${14 + index % 15 * 18}" cy="${14 + Math.floor(index / 15) * 18}" r="9"/>`).join('')
+    : '';
+  return `<div class="gar-gomoku" role="img" aria-label="同步的五子棋棋盘"><svg viewBox="0 0 280 280" aria-hidden="true"><g fill="#665b43" font-size="7" font-family="sans-serif">${labels}</g><g class="gar-lines">${lines}</g><g class="gar-stars">${stars}</g>${stones}${targets}</svg></div>`;
 }
 
-function ticTacToeBoard(game) {
+function ticTacToeBoard(game, interactive) {
   const board = game?.board || Array(9).fill(0);
   const winning = new Set(Array.isArray(game?.winningLine) ? game.winningLine : []);
   const last = game?.moves?.at(-1)?.index;
-  return `<div class="gar-ttt" role="img" aria-label="同步的井字棋棋盘">${board.map((value, index) => `<div class="gar-ttt-cell${winning.has(index) ? ' winning' : ''}${last === index ? ' latest' : ''}"><small class="gar-cell-coord">${Math.floor(index / 3) + 1},${index % 3 + 1}</small><span class="${value === 2 ? 'o' : 'x'}">${value === 1 ? 'X' : value === 2 ? 'O' : ''}</span></div>`).join('')}</div>`;
+  const canPlay = interactive && game?.turn === 1 && !game.winner && !game.draw;
+  const cells = board.map((value, index) => {
+    const row = Math.floor(index / 3) + 1, column = index % 3 + 1;
+    const name = `gar-ttt-cell${winning.has(index) ? ' winning' : ''}${last === index ? ' latest' : ''}`;
+    const content = `<small class="gar-cell-coord">${row},${column}</small><span class="${value === 2 ? 'o' : 'x'}">${value === 1 ? 'X' : value === 2 ? 'O' : ''}</span>`;
+    return canPlay && !value
+      ? `<button class="${name}" type="button" data-projection-cell="${index}" aria-label="第${row}行第${column}列">${content}</button>`
+      : `<div class="${name}">${content}</div>`;
+  }).join('');
+  return `<div class="gar-ttt" role="${interactive ? 'group' : 'img'}" aria-label="同步的井字棋棋盘">${cells}</div>`;
 }
 
 function monopolyBoard(game, presentation, lastRoll) {
@@ -69,9 +81,9 @@ function monopolyBoard(game, presentation, lastRoll) {
   return `<div class="gar-town" role="img" aria-label="同步的大富翁棋盘"><div class="gar-town-center"><small>THE LITTLE TOWN</small><strong>芽团大富翁</strong><div class="gar-die${presentation?.phase === 'rolling' ? ' is-rolling' : ''}">${dice}</div>${lastRollLabel}<span>第 ${esc(game.round)} / ${MAX_ROUNDS} 轮</span></div>${places}</div>`;
 }
 
-function chessView(kind, snapshot) {
+function chessView(kind, snapshot, interactive) {
   const game = safeChess(snapshot, kind);
-  const board = kind === 'chess' ? gomokuBoard(game) : ticTacToeBoard(game);
+  const board = kind === 'chess' ? gomokuBoard(game, interactive) : ticTacToeBoard(game, interactive);
   const count = Array.isArray(game?.moves) ? game.moves.length : 0;
   const speech = typeof snapshot?.speech === 'string' ? snapshot.speech.slice(0, 90) : '在棋室开始一盘游戏吧。';
   return { board, status: chessStatus(game, kind, snapshot), meta: `已下 ${count} 手`, detail: speech };
@@ -97,12 +109,14 @@ function monopolyView(snapshot) {
   return { board: monopolyBoard(game, presentation, snapshot?.voiceControlled ? snapshot.lastRoll : null), status, meta: players, detail: String(detail).slice(0, 100), players: true };
 }
 
-/** Render a read-only snapshot. Room state is never interpreted as HTML. */
-export function renderGameProjection({ game, snapshot, connected }) {
+/** Render a snapshot. Only the control window opts in to game input. */
+export function renderGameProjection({ game, snapshot, connected }, { interactive = false } = {}) {
   if (!titles[game]) return '';
-  const view = game === 'monopoly' ? monopolyView(snapshot) : chessView(game, snapshot);
-  const connection = snapshot?.voiceControlled ? '语音对局' : connected ? '已同步棋室' : snapshot ? '棋室已离线 · 保留最后画面' : '等待棋室连接';
-  const instruction = snapshot?.voiceControlled ? '说出位置或操作，和芽团一起玩' : '在游戏页面操作 · 投影同步显示';
-  const caption = snapshot?.voiceControlled ? `<p class="gar-voice-caption" aria-live="polite"${snapshot.physicalReply?` data-physical-reply="${esc(snapshot.speech||'')}"`:''}></p>` : '';
+  const view = game === 'monopoly' ? monopolyView(snapshot) : chessView(game, snapshot, interactive);
+  const connection = snapshot?.gameId ? '同步对局' : snapshot?.voiceControlled ? '语音对局' : connected ? '已同步棋室' : snapshot ? '棋室已离线 · 保留最后画面' : '等待棋室连接';
+  const instruction = interactive ? (game === 'monopoly' ? '用下方按钮或语音操作' : '点击空位或说出落子位置')
+    : snapshot?.voiceControlled ? '说出位置或操作，和芽团一起玩' : '在游戏页面操作 · 投影同步显示';
+  const caption = snapshot?.voiceControlled
+    ? `<p class="gar-voice-caption" aria-live="polite" data-game-reply="${esc(snapshot.speech || '')}"></p>` : '';
   return `<div class="gar-layout" data-game="${game}">${view.board}<aside class="gar-info"><div class="gar-brand"><div><small>芽团 · 桌面游戏</small><strong>${titles[game]}</strong></div></div><div class="gar-status"><small>${esc(connection)}</small><strong>${esc(view.status)}</strong></div>${view.players ? `<div class="gar-players">${view.meta}</div>` : `<div class="gar-meta">${esc(view.meta)}</div>`}<p class="gar-detail">${esc(view.detail)}</p>${caption}<div class="gar-footer">${instruction}</div></aside><div class="gar-mascot"><img src="icon.svg" alt=""></div></div>`;
 }

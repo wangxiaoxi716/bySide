@@ -7,16 +7,19 @@ import { createHash, randomBytes } from 'crypto';
 import { mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import type { Request, Response } from 'express';
-import { ChatRequest, ChatResponse, MemoryRequest, MemoryRecord, RespondRequest, SnapshotResponse, SpeechRequest, SpeechResponse, VisionRequest, VisionResponse, GrowthRequest, GrowthResponse, CompanionPatch, CompanionRecord, CharacterImageRequest, DeviceRequest, DeviceRecord, LeaseRequest, LeaseResponse, ProjectionResponse, HealthResponse } from './api-contract';
+import { ChatRequest, ChatResponse, MemoryRequest, MemoryRecord, RespondRequest, SnapshotResponse, SpeechRequest, SpeechResponse, VisionRequest, VisionResponse, GrowthRequest, GrowthResponse, PresentationSnapshot, CompanionPatch, CompanionRecord, CharacterImageRequest, DeviceRequest, DeviceRecord, LeaseRequest, LeaseResponse, ProjectionResponse, HealthResponse } from './api-contract';
 import { bailianHost, realtimeConfigured, realtimeProvider } from './realtime';
 import { generateCharacter } from './image-generation';
+import { readGameView, runGameAction } from './tabletop-games';
+import { runDeskObservation } from './desk-observation';
+import { builtInActions, matchesActionSchema, validContracts, validateActionRequest, type ActionContract } from './action-contract';
 
 type Data = Record<string, any>;
 const text = (value: unknown, max = 1000) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const stages = (growth: number) => growth >= 90 ? 3 : growth >= 65 ? 2 : growth >= 35 ? 1 : 0;
-const eventTypes = ['companion.updated', 'message.created', 'memory.changed', 'memory.deleted', 'vision.observed', 'device.changed'];
-function manifest(value: string): { protocolVersion: string; permissions: string[]; actions: string[] | null; events: string[] | null } {
+const eventTypes = ['companion.updated', 'message.created', 'memory.changed', 'memory.deleted', 'vision.observed', 'device.changed', 'game.updated'];
+function manifest(value: string): { protocolVersion: string; permissions: string[]; actions: string[] | null; events: string[] | null; actionSchemas?: Record<string, ActionContract> } {
   const parsed = JSON.parse(value);
   return Array.isArray(parsed) ? { protocolVersion: '1.0', permissions: parsed, actions: null, events: null } : parsed;
 }
@@ -26,17 +29,86 @@ export class Store extends PrismaClient implements OnModuleDestroy {
   events = new Subject<MessageEvent>();
   private realtimePresentation: { motion: string; speech: string } | null = null;
   private presentationEvents = new Subject<MessageEvent>();
+  private presentationChanges = new Subject<void>();
+  private presentationRevision = Date.now() * 1000;
+  private deskObservation: { message: string; advice: string | null; observation: unknown } | null = null;
   constructor() { super(process.env.BYSIDE_DATABASE_URL ? { datasourceUrl: process.env.BYSIDE_DATABASE_URL } : undefined); }
   async onModuleDestroy() { await this.$disconnect(); }
   async state() { return this.companion.upsert({ where: { id: 'default' }, create: { id: 'default' }, update: {} }); }
   async emit(type: string, data: unknown) {
     const event = await this.event.create({ data: { type, data: JSON.stringify(data) } });
     this.events.next({ id: String(event.id), type, data: JSON.parse(JSON.stringify(data)) });
+    if (type === 'companion.updated' || type === 'game.updated') this.notifyPresentation();
     return event;
   }
   setRealtimePresentation(state: { motion: string; speech: string } | null) {
     this.realtimePresentation = state;
     this.presentationEvents.next({ type: 'voice.presentation', data: { state } });
+    this.notifyPresentation();
+  }
+  setDeskObservation(value: NonNullable<Store['deskObservation']>) {
+    this.deskObservation = value;
+    this.notifyPresentation();
+  }
+  private notifyPresentation() {
+    this.presentationRevision = Math.max(this.presentationRevision + 1, Date.now() * 1000);
+    this.presentationChanges.next();
+  }
+  async presentation(sessionId: string) {
+    if (sessionId !== 'default') throw new NotFoundException('陪伴会话不存在');
+    const revision = this.presentationRevision;
+    const voice = this.realtimePresentation;
+    const observation = this.deskObservation;
+    const [state, game] = await Promise.all([this.state(), readGameView(this, sessionId)]);
+    const { lastChatGrowth: _lastChatGrowth, ...companion } = state;
+    return { sessionId, revision, companion, voice, game, observation };
+  }
+  presentationStream(sessionId: string): Observable<MessageEvent> {
+    if (sessionId !== 'default') throw new NotFoundException('陪伴会话不存在');
+    return new Observable(subscriber => {
+      let loading = false, dirty = true;
+      const pump = async () => {
+        if (loading) return;
+        loading = true;
+        try {
+          while (dirty && !subscriber.closed) {
+            dirty = false;
+            const data = await this.presentation(sessionId);
+            if (!dirty && !subscriber.closed) subscriber.next({ type: 'presentation.updated', id: String(data.revision), data });
+          }
+        } catch (error) { subscriber.error(error); }
+        finally { loading = false; }
+      };
+      const subscription = this.presentationChanges.subscribe(() => { dirty = true; void pump(); });
+      void pump();
+      return () => subscription.unsubscribe();
+    });
+  }
+  async creditActivity(source: string, eventId: string, kind: string, mealSpeech?: string) {
+    const eventKey = `${source}:${eventId}`;
+    if (await this.growthEvent.findUnique({ where: { eventKey } })) return { duplicate: true };
+    await this.state();
+    try {
+      await this.$transaction(async tx => {
+        const state = await tx.companion.findUniqueOrThrow({ where: { id: 'default' } });
+        const amount = mealSpeech ? 3 : 1;
+        const growth = Math.min(100, state.growth + amount);
+        await tx.growthEvent.create({ data: { source, eventKey, kind, amount } });
+        await tx.companion.update({
+          where: { id: 'default' },
+          data: {
+            growth, growthStage: Math.max(state.growthStage, stages(growth)),
+            ...(mealSpeech ? { energy: Math.min(100, state.energy + 2), intimacy: Math.min(100, state.intimacy + 1), mood: 'eating', speech: mealSpeech } : {}),
+          },
+        });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') return { duplicate: true };
+      throw error;
+    }
+    const companion = await this.state();
+    await this.emit('companion.updated', companion);
+    return { duplicate: false, companion };
   }
   async snapshot() { const messages = await this.$queryRaw<Message[]>`SELECT * FROM "Message" WHERE "sessionId" = 'default' ORDER BY rowid DESC LIMIT 200`; return { companion: await this.state(), messages: messages.reverse(), memories: await this.memory.findMany({ orderBy: { createdAt: 'desc' } }) }; }
   async update(patch: Data) { await this.state(); const state = await this.companion.update({ where: { id: 'default' }, data: patch }); await this.emit('companion.updated', state); return state; }
@@ -97,7 +169,17 @@ export class Store extends PrismaClient implements OnModuleDestroy {
 
 @Injectable()
 export class ModelService {
+  private useBailian() {
+    return process.env.YATUAN_CHAT_VISION_PROVIDER === 'bailian' && !!(bailianHost() && process.env.BAILIAN_API_KEY);
+  }
+  configured() {
+    return this.useBailian() || !!(process.env.YATUAN_AI_ENDPOINT && process.env.YATUAN_AI_KEY && process.env.YATUAN_AI_MODEL);
+  }
+  visionConfigured() {
+    return this.useBailian() || !!(process.env.YATUAN_AI_ENDPOINT && process.env.YATUAN_AI_KEY && (process.env.YATUAN_VISION_MODEL || process.env.YATUAN_AI_MODEL));
+  }
   async chat(messages: Data[], signal?: AbortSignal, maxTokens = 1000, modelOverride?: string): Promise<string> {
+    if (this.useBailian()) return this.bailianCompletion(messages, signal, maxTokens);
     const endpoint = process.env.YATUAN_AI_ENDPOINT, model = modelOverride || process.env.YATUAN_AI_MODEL, key = process.env.YATUAN_AI_KEY;
     if (!endpoint || !model || !key) return '【演示回复】我在这里陪着你。可以继续告诉我你的想法。';
     const url = new URL(endpoint);
@@ -116,18 +198,22 @@ export class ModelService {
   async vision(messages: Data[], signal?: AbortSignal, maxTokens = 1000): Promise<string> {
     return this.chat(messages, signal, maxTokens, process.env.YATUAN_VISION_MODEL || undefined);
   }
-  async gameVision(messages: Data[], signal: AbortSignal): Promise<string> {
-    const host=bailianHost(), key=process.env.BAILIAN_API_KEY;
-    if(!host||!key)return this.vision(messages,signal,180);
+  async gameVision(messages: Data[], signal: AbortSignal, maxTokens = 180): Promise<string> {
+    if (!bailianHost() || !process.env.BAILIAN_API_KEY) return this.vision(messages, signal, maxTokens);
+    return this.bailianCompletion(messages, signal, maxTokens);
+  }
+  private async bailianCompletion(messages: Data[], signal?: AbortSignal, maxTokens = 1000): Promise<string> {
+    const host = bailianHost(), key = process.env.BAILIAN_API_KEY;
+    if (!host || !key) throw new BadGatewayException('百炼模型服务未配置');
     const response=await fetch(`https://${host}/compatible-mode/v1/chat/completions`,{
       method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${key}`},
-      body:JSON.stringify({model:'qwen3.8-omni-flash',modalities:['text'],reasoning_effort:'none',stream:false,max_tokens:180,messages}),
-      signal,redirect:'error',
+      body:JSON.stringify({model:'qwen3.8-omni-flash',modalities:['text'],reasoning_effort:'none',stream:false,max_tokens:maxTokens,messages}),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(18000)]) : AbortSignal.timeout(18000), redirect:'error',
     });
-    if(!response.ok)throw new Error(`棋局视觉请求失败（HTTP ${response.status}）`);
+    if(!response.ok)throw new BadGatewayException(`百炼模型请求失败（HTTP ${response.status}）`);
     const result=await response.json() as {choices?:{message?:{content?:unknown}}[]};
     const content=result.choices?.[0]?.message?.content;
-    if(typeof content!=='string'||!content.trim())throw new Error('棋局视觉没有返回结果');
+    if(typeof content!=='string'||!content.trim())throw new BadGatewayException('百炼模型没有返回结果');
     return content.trim();
   }
   async tts(value: string, signal?: AbortSignal) {
@@ -155,9 +241,9 @@ class CompanionController {
   private visionPending = new Map<string, AbortController>();
   private gameVisionPending = false;
   constructor(@Inject(Store) private readonly db: Store, @Inject(ModelService) private readonly model: ModelService) {}
-  @Get('health') @ApiOkResponse({ type: HealthResponse }) health() { return { ok: true, mode: process.env.YATUAN_AI_KEY ? 'model' : 'demo', tts: !!(process.env.VOLC_SPEECH_API_KEY || process.env.YATUAN_TTS_KEY), speech: { provider: realtimeProvider(), asrConfigured: !!process.env.VOLC_SPEECH_API_KEY, ttsConfigured: !!(process.env.VOLC_SPEECH_API_KEY || process.env.YATUAN_TTS_KEY), realtimeConfigured: realtimeConfigured() }, sessionId: 'default' }; }
+  @Get('health') @ApiOkResponse({ type: HealthResponse }) health() { return { ok: true, mode: this.model.configured() ? 'model' : 'demo', tts: !!(process.env.VOLC_SPEECH_API_KEY || process.env.YATUAN_TTS_KEY), speech: { provider: realtimeProvider(), asrConfigured: !!process.env.VOLC_SPEECH_API_KEY, ttsConfigured: !!(process.env.VOLC_SPEECH_API_KEY || process.env.YATUAN_TTS_KEY), realtimeConfigured: realtimeConfigured() }, sessionId: 'default' }; }
   @Get('capabilities') @ApiOperation({ summary: '查看基座接口与扩展协议版本' }) capabilities() {
-    return { apiVersion: 'v1', extensionProtocolVersion: '1.0', sessionId: 'default', permissions: { read: '读取伙伴快照和事件', growth: '提交成长活动', respond: '更新伙伴回应' }, eventTypes, speech: { synthesis: '/api/v1/speech', recognition: '/api/v1/speech/asr/stream', realtime: '/api/v1/speech/realtime', recognitionAudio: 'pcm_s16le/16000/mono' } };
+    return { apiVersion: 'v1', extensionProtocolVersion: '1.0', extensionProtocolVersions: ['1.0', '1.1'], builtInActions, sessionId: 'default', permissions: { read: '读取伙伴快照和事件', growth: '提交成长活动', respond: '更新伙伴回应' }, eventTypes, speech: { synthesis: '/api/v1/speech', recognition: '/api/v1/speech/asr/stream', realtime: '/api/v1/speech/realtime', recognitionAudio: 'pcm_s16le/16000/mono' } };
   }
   @Get('snapshot') @ApiOkResponse({ type: SnapshotResponse }) snapshot() { return this.db.snapshot(); }
   @Sse('events') events(@Query('after') after?: string, @Headers('last-event-id') lastId?: string): Observable<MessageEvent> {
@@ -221,7 +307,7 @@ class CompanionController {
   @Post('vision') @ApiBody({ type: VisionRequest }) @ApiCreatedResponse({ type: VisionResponse }) async vision(@Body() body: Data) {
     const image = text(body.image, 2_000_000);
     if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new BadRequestException('图片格式无效');
-    if (!process.env.YATUAN_AI_KEY) return { mode: 'demo', description: '【演示】尚未连接视觉模型，无法识别画面。' };
+    if (!this.model.visionConfigured()) return { mode: 'demo', description: '【演示】尚未连接视觉模型，无法识别画面。' };
     const requestId = text(body.requestId, 100);
     const abort = new AbortController();
     if (requestId) {
@@ -303,28 +389,38 @@ class DeviceController {
     if (id !== 'default') throw new NotFoundException('陪伴会话不存在');
     return { sessionId: id, companion: await this.db.state() };
   }
+  @Get('sessions/:id/presentation')
+  @ApiOperation({ summary: '获取只含展示数据的会话快照' })
+  @ApiOkResponse({ type: PresentationSnapshot })
+  presentation(@Param('id') id: string) { return this.db.presentation(id); }
+  @Sse('sessions/:id/presentation/events')
+  @ApiOperation({ summary: '订阅展示快照；连接时发送当前完整状态' })
+  presentationEvents(@Param('id') id: string) { return this.db.presentationStream(id); }
 }
 
 @ApiTags('扩展')
 @Controller('extensions')
 class ExtensionsController {
-  constructor(@Inject(Store) private readonly db: Store) {}
+  private observationGeneration = 0;
+  constructor(@Inject(Store) private readonly db: Store, @Inject(ModelService) private readonly model: ModelService) {}
   @Get() @ApiOperation({ summary: '列出已注册扩展，不返回密钥' }) async list() {
     const items = await this.db.extension.findMany({ orderBy: { createdAt: 'asc' } });
     return items.map(({ tokenHash: _tokenHash, permissions, ...item }) => ({ ...item, ...manifest(permissions) }));
   }
-  @ApiBody({ schema: { type: 'object', required: ['id', 'name', 'url', 'permissions'], properties: { protocolVersion: { type: 'string', enum: ['1.0'], default: '1.0' }, id: { type: 'string', pattern: '^[a-z0-9-]+$', example: 'meal-assistant' }, name: { type: 'string' }, url: { type: 'string', example: 'http://127.0.0.1:4185' }, permissions: { type: 'array', items: { type: 'string', enum: ['read', 'growth', 'respond'] } }, actions: { type: 'array', items: { type: 'string' } }, events: { type: 'array', items: { type: 'string', enum: eventTypes } } } } })
-  @ApiCreatedResponse({ schema: { type: 'object', required: ['id', 'protocolVersion', 'permissions', 'token'], properties: { id: { type: 'string' }, protocolVersion: { type: 'string', example: '1.0' }, permissions: { type: 'array', items: { type: 'string' } }, actions: { type: 'array', nullable: true, items: { type: 'string' } }, events: { type: 'array', nullable: true, items: { type: 'string' } }, token: { type: 'string', description: '仅注册时返回一次' } } } })
+  @ApiBody({ schema: { type: 'object', required: ['id', 'name', 'url', 'permissions'], properties: { protocolVersion: { type: 'string', enum: ['1.0', '1.1'], default: '1.0' }, id: { type: 'string', pattern: '^[a-z0-9-]+$', example: 'meal-assistant' }, name: { type: 'string' }, url: { type: 'string', example: 'http://127.0.0.1:4185' }, permissions: { type: 'array', items: { type: 'string', enum: ['read', 'growth', 'respond'] } }, actions: { type: 'array', items: { type: 'string' } }, actionSchemas: { type: 'object', additionalProperties: true, description: '协议 1.1 时为每项动作提供 input 和 output schema' }, events: { type: 'array', items: { type: 'string', enum: eventTypes } } } } })
+  @ApiCreatedResponse({ schema: { type: 'object', required: ['id', 'protocolVersion', 'permissions', 'token'], properties: { id: { type: 'string' }, protocolVersion: { type: 'string', example: '1.1' }, permissions: { type: 'array', items: { type: 'string' } }, actions: { type: 'array', nullable: true, items: { type: 'string' } }, events: { type: 'array', nullable: true, items: { type: 'string' } }, token: { type: 'string', description: '仅注册时返回一次' } } } })
   @Post() async register(@Body() body: Data) {
     const id = text(body.id, 60), name = text(body.name, 100), url = text(body.url, 500), permissions = body.permissions;
+    const protocolVersion = body.protocolVersion ?? '1.0';
     if (typeof body.id !== 'string' || body.id.trim().length > 60) throw new BadRequestException('扩展 ID 不得超过 60 字符');
-    if ((body.protocolVersion && body.protocolVersion !== '1.0') || !/^[a-z0-9-]+$/.test(id) || !name || !Array.isArray(permissions) || new Set(permissions).size !== permissions.length || permissions.some((p: string) => !['read', 'growth', 'respond'].includes(p))) throw new BadRequestException('扩展信息或协议版本无效');
+    if (!['1.0', '1.1'].includes(protocolVersion) || !/^[a-z0-9-]+$/.test(id) || !name || !Array.isArray(permissions) || new Set(permissions).size !== permissions.length || permissions.some((p: string) => !['read', 'growth', 'respond'].includes(p))) throw new BadRequestException('扩展信息或协议版本无效');
     if (body.actions !== undefined && (!Array.isArray(body.actions) || body.actions.length > 50 || body.actions.some((v: unknown) => typeof v !== 'string' || !/^[a-z0-9-]{1,60}$/.test(v)) || new Set(body.actions).size !== body.actions.length)) throw new BadRequestException('扩展动作清单无效');
     if (body.events !== undefined && (!Array.isArray(body.events) || body.events.some((v: string) => !eventTypes.includes(v)) || new Set(body.events).size !== body.events.length)) throw new BadRequestException('扩展事件清单无效');
+    if (protocolVersion === '1.1' && !validContracts(body.actionSchemas, body.actions ?? [])) throw new BadRequestException('扩展需为每个动作声明有效的输入和输出 schema');
     let address: URL; try { address = new URL(url); } catch { throw new BadRequestException('扩展地址无效'); }
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(address.hostname) || address.protocol !== 'http:') throw new BadRequestException('首期仅支持本机 HTTP 扩展');
-    if (await this.db.extension.findUnique({ where: { id } })) throw new BadRequestException('扩展 ID 已注册');
-    const definition = { protocolVersion: '1.0', permissions, actions: body.actions ?? null, events: body.events ?? null };
+    if (Object.hasOwn(builtInActions, id) || await this.db.extension.findUnique({ where: { id } })) throw new BadRequestException('扩展 ID 已注册');
+    const definition = { protocolVersion, permissions, actions: body.actions ?? null, events: body.events ?? null, ...(protocolVersion === '1.1' ? { actionSchemas: body.actionSchemas } : {}) };
     const token = randomBytes(32).toString('hex'); await this.db.extension.create({ data: { id, name, url, permissions: JSON.stringify(definition), tokenHash: digest(token) } }); return { id, ...definition, token };
   }
   private async authorize(id: string, header: string, permission: string) { const item = await this.db.extension.findUnique({ where: { id } }); if (!item || !header?.startsWith('Bearer ') || digest(header.slice(7)) !== item.tokenHash || !manifest(item.permissions).permissions.includes(permission)) throw new ForbiddenException('扩展权限不足'); return item; }
@@ -332,30 +428,62 @@ class ExtensionsController {
   @Post(':id/events') async event(@Param('id') id: string, @Headers('authorization') auth: string, @Body() body: Data) {
     await this.authorize(id, auth, 'growth'); const eventId = text(body.eventId, 100), kind = text(body.kind, 80); if (!eventId || !kind) throw new BadRequestException('缺少事件 ID 或类型');
     if (typeof body.eventId !== 'string' || body.eventId.trim().length > 100 || typeof body.kind !== 'string' || body.kind.trim().length > 80) throw new BadRequestException('事件 ID 或类型过长');
-    const eventKey = `${id}:${eventId}`; const exists = await this.db.growthEvent.findUnique({ where: { eventKey } }); if (exists) return { duplicate: true };
-    await this.db.state();
-    try {
-      await this.db.$transaction(async tx => {
-        const state = await tx.companion.findUniqueOrThrow({ where: { id: 'default' } });
-        const growth = Math.min(100, state.growth + 1);
-        await tx.growthEvent.create({ data: { source: id, eventKey, kind, amount: 1 } });
-        await tx.companion.update({ where: { id: 'default' }, data: { growth, growthStage: Math.max(state.growthStage, stages(growth)) } });
-      });
-    } catch (error: any) {
-      if (error?.code === 'P2002') return { duplicate: true };
-      throw error;
-    }
-    const next = await this.db.state(); await this.db.emit('companion.updated', next); return { duplicate: false, companion: next };
+    return this.db.creditActivity(id, eventId, kind);
   }
-  @Post(':id/actions/:action') async invoke(@Param('id') id: string, @Param('action') action: string, @Body() body: Data) {
+  @Post(':id/actions/:action')
+  @ApiOperation({ summary: '执行扩展动作，1.1 契约可从 capabilities 或扩展清单获取' })
+  async invoke(@Param('id') id: string, @Param('action') action: string, @Body() body: Data, @Req() req: Request) {
+    if (Object.hasOwn(builtInActions, id)) {
+      if (!Object.hasOwn(builtInActions[id], action)) throw new NotFoundException('扩展未声明此动作');
+      const contract = builtInActions[id][action];
+      validateActionRequest(body, contract);
+      if (id === 'games') {
+        const result = await runGameAction(this.db, action, body);
+        if (!matchesActionSchema(result, contract.output)) throw new BadGatewayException('游戏动作返回格式无效');
+        if (result.changed) await this.db.emit('game.updated', { sessionId: body.sessionId, revision: result.revision, game: result.view });
+        return result;
+      }
+      const abort = new AbortController();
+      const observationGeneration = action === 'analyze' ? ++this.observationGeneration : 0;
+      const close = () => abort.abort();
+      req.res?.once('close', close);
+      try {
+        const bailian = !!(bailianHost() && process.env.BAILIAN_API_KEY);
+        const compatible = !!(process.env.YATUAN_AI_ENDPOINT && process.env.YATUAN_AI_KEY && (process.env.YATUAN_VISION_MODEL || process.env.YATUAN_AI_MODEL));
+        const result = await runDeskObservation(action, body, {
+          chat: bailian ? (messages, signal) => this.model.gameVision(messages, signal, 1000)
+            : compatible ? (messages, signal) => this.model.vision(messages, signal, 1000) : undefined,
+          signal: abort.signal,
+          confirmMeal: meal => this.db.creditActivity(id, meal.eventId, 'meal.confirmed', meal.speech),
+        });
+        if (!matchesActionSchema(result, contract.output)) throw new BadGatewayException('扩展动作返回格式无效');
+        if ('observation' in result && result.observation && observationGeneration === this.observationGeneration && !abort.signal.aborted) {
+          this.db.setDeskObservation({ observation: result.observation, message: result.message, advice: result.advice });
+        }
+        return result;
+      } finally { req.res?.off('close', close); }
+    }
     const extension = await this.db.extension.findUnique({ where: { id } });
     if (!extension || !/^[a-z0-9-]{1,60}$/.test(action)) throw new NotFoundException('扩展或动作不存在');
-    const actions = manifest(extension.permissions).actions;
+    const definition = manifest(extension.permissions);
+    const { actions } = definition;
     if (actions && !actions.includes(action)) throw new NotFoundException('扩展未声明此动作');
+    const contract = definition.actionSchemas?.[action];
+    if (contract) validateActionRequest(body, contract);
     const url = new URL(`/actions/${action}`, extension.url);
-    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new BadRequestException('扩展动作调用失败');
-    return response.json();
+    try {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(5000) });
+      if (!response.ok) {
+        if (!contract) throw new BadRequestException('扩展动作调用失败');
+        throw new BadGatewayException('扩展动作调用失败');
+      }
+      const result: unknown = await response.json();
+      if (contract && !matchesActionSchema(result, contract.output)) throw new BadGatewayException('扩展动作返回格式无效');
+      return result;
+    } catch (error) {
+      if (error instanceof BadGatewayException || error instanceof BadRequestException) throw error;
+      throw new BadGatewayException('扩展动作暂不可用');
+    }
   }
   @Post(':id/respond') @ApiBearerAuth() @ApiBody({ type: RespondRequest }) async respond(@Param('id') id: string, @Headers('authorization') auth: string, @Body() body: Data) { await this.authorize(id, auth, 'respond'); const speech = text(body.text, 600); if (!speech) throw new BadRequestException('请输入回应'); return this.db.update({ speech }); }
   @Get(':id/snapshot') @ApiBearerAuth() @ApiOkResponse({ type: SnapshotResponse }) async snapshot(@Param('id') id: string, @Headers('authorization') auth: string) { await this.authorize(id, auth, 'read'); return this.db.snapshot(); }

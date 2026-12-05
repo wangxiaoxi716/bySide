@@ -300,27 +300,15 @@ export function sendChat(input) {
   return reply;
 }
 export function saveMeal(input = {}) {
-  const description = clean(input.description, 1000);
+  const description = clean(input.description, 600);
   const groups = Array.isArray(input.groups) ? [...new Set(input.groups.map(group => clean(group, 40)).filter(Boolean))].slice(0, 12) : [];
   if (!description && !groups.length) return null;
-  const labels = groups.join(' ');
-  const vegetables = /蔬菜|vegetable/i.test(labels);
-  const protein = /蛋白|肉蛋|豆|鱼|protein/i.test(labels);
-  const grains = /主食|谷物|grain|carb/i.test(labels);
-  const missing = [!vegetables && '蔬菜', !protein && '蛋白质来源', !grains && '主食'].filter(Boolean);
-  let advice;
-  if (!groups.length) advice = '这顿饭已按你的描述记录。补充确认食物类别后，我们可以一起看看搭配。';
-  else if (missing.length) advice = `按你确认的类别，这次还没有记录到${missing.join('、')}；如果实际上有，补充记录即可。下次也可以试着丰富搭配。`;
-  else advice = '你确认的记录里有主食、蔬菜和蛋白质来源，搭配很丰富。吃得舒服、慢慢享用就好。';
-  advice += '这是一条一般搭配提示，不是对营养含量或健康状况的判断。';
-  const meal = { id: makeId(), description, groups, image: imageData(input.image, true),
-    source: clean(input.source, 60) || '手动确认', advice, at: Date.now() };
-  const speech = groups.length ? '这顿饭记好啦，谢谢你认真照顾自己。我陪你，慢慢吃。' : '这顿饭记好啦，之后也可以补充食材类别。我陪你，慢慢吃。';
-  const growth = Math.min(100, state.growth + 3);
-  commit({ ...state, meals: [...state.meals, meal], mood: 'eating', activity: '用餐', speech,
-    energy: Math.min(100, state.energy + 2), intimacy: Math.min(100, state.intimacy + 1), growth,
-    growthStage: Math.max(state.growthStage, growth >= 90 ? 3 : growth >= 65 ? 2 : growth >= 35 ? 1 : 0),
-  });
+  const id = clean(input.id, 100) || makeId();
+  const existing = state.meals.find(meal => meal.id === id);
+  if (existing) return clone(existing);
+  const meal = { id, description, groups, image: imageData(input.image, true),
+    source: clean(input.source, 60) || '手动确认', advice: clean(input.advice, 500), at: Date.now() };
+  commit({ ...state, meals: [...state.meals, meal], activity: '用餐' });
   return clone(meal);
 }
 export function setGrowth(stage) {
@@ -333,8 +321,8 @@ export function resetData() {
   return commit(defaultState());
 }
 
-// The companion service owns shared state. Meal records and demo frames remain
-// in the original local prototype until their extension is integrated.
+// The companion service owns shared state. Meal photos and diary entries are
+// local to this browser; the service awards growth when a meal is confirmed.
 let foundationWrite = Promise.resolve();
 let foundationRevision = 0;
 function reportFoundationError(error) {
