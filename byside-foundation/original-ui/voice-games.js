@@ -25,8 +25,12 @@ const positionName = (kind, index) => kind === 'chess'
   : `第${Math.floor(index / 3) + 1}行第${index % 3 + 1}列`;
 
 /** Voice-controlled games use the same rule functions as the existing game pages. */
-export function createVoiceGameController({ onChange = () => {}, random = Math.random } = {}) {
-  let kind = null, game = null, lastCard = null, lastRoll = null, speech = '';
+export function createVoiceGameController({ onChange = () => {}, random = Math.random, initialSnapshot = null } = {}) {
+  let kind = initialSnapshot?.kind ?? null;
+  let game = initialSnapshot ? structuredClone(initialSnapshot.game) : null;
+  let lastCard = initialSnapshot?.lastCard ?? null;
+  let lastRoll = initialSnapshot?.lastRoll ?? null;
+  let speech = initialSnapshot?.speech ?? '';
   let revision = 0;
 
   function snapshot() {

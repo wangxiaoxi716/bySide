@@ -1,26 +1,23 @@
-import {mountLiveUI} from './live-ui.js';
-import {discoverLocalAI} from './live.js';
-import { getState, subscribe, subscribePresentation } from './state.js';
 import { characterArt, miniStats } from './stage.js';
 import { getMotionAsset } from './animations.js';
-import { getDemoCharacterState, subscribeDemo } from './demo.js';
-import { mountCameraOverlay } from './camera-overlay.mjs';
 import { GAME_AR_MESSAGE, GAME_AR_WINDOW, createGameProjectionController, validGameSelection } from './game-ar-control.js';
 import { renderGameProjection } from './game-ar-view.js';
-import { createVoiceGameController, voiceGameTools } from './voice-games.js';
 import { createFollowerMotion } from './marker-follow.mjs';
 import { readProjectedBoard } from './physical-chess.mjs';
+import { createPresentationChannel } from './presentation.mjs';
+import { commandFromVoice, connectProjectionSession, gameCommand, projectionGame } from './projection-session.mjs';
 
 const root = document.querySelector('#projection-root');
 const SCENE_WIDTH = 510;
 const SCENE_HEIGHT = 300;
 let previous = '';
 let overlay = null;
-const outputOnly=new URL(location.href).searchParams.get('display')==='1';
+const params = new URL(location.href).searchParams;
+const outputOnly = params.get('display') === '1';
+const sessionId = params.get('session') || 'default';
 document.documentElement.toggleAttribute('data-projection-output',outputOnly);
 
 function render(s) {
-  s = getDemoCharacterState(s);
   const key = JSON.stringify([s.character, s.customImage, s.mood, s.motion, s.growthStage, s.flowerCount, s.flowerStyle, s.demoStep, getMotionAsset(s)]);
   const p = s.projection;
   const viewport = window.visualViewport;
@@ -54,7 +51,7 @@ function render(s) {
   stats.innerHTML = miniStats(s);
   stats.hidden = !p.showStats;
   const gameCaption = root.querySelector('.gar-voice-caption');
-  const captionText=gameCaption?.dataset.physicalReply||s.speech;
+  const captionText = s.motion === 'speaking' ? s.speech : gameCaption?.dataset.gameReply || s.speech;
   if (gameCaption && gameCaption.textContent !== captionText) gameCaption.textContent = captionText;
   const mascot=root.querySelector('.gar-mascot');
   if(mascot&&mascot.dataset.motionKey!==key){
@@ -64,18 +61,25 @@ function render(s) {
   overlay?.render();
 }
 
-render(getState());
-subscribe(render);
-subscribePresentation(() => render(getState()));
-subscribeDemo(() => render(getState()));
-addEventListener('resize', () => render(getState()));
-window.visualViewport?.addEventListener('resize', () => render(getState()));
-if(outputOnly) mountOutput();
-else mountControls();
-
-function mountOutput(){
+function mountOutput() {
   const controller=window.opener;
   const send=message=>controller?.postMessage({projectionOutput:true,...message},location.origin);
+  const localVoice = createPresentationChannel({ channel: typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel('yatuan-companion:presentation:v1') : null });
+  let snapshot, legacyGame, demoPreview;
+  const idle = {
+    character: 'yatuan', mood: 'happy', motion: 'idle', speech: '', growthStage: 0,
+    flowerCount: 1, flowerStyle: 'cream', energy: 0, intimacy: 0, growth: 0,
+    projection: { x: 32, y: 32, scale: 1, showStats: false },
+  };
+  function visibleCompanion() {
+    const companion = snapshot?.companion;
+    if (!companion) return idle;
+    return { ...companion, ...observationSpeech(snapshot), ...snapshot.voice, ...localVoice.getState(), ...demoPreview,
+      projection: { x: companion.projectionX, y: companion.projectionY,
+        scale: companion.projectionScale, showStats: companion.showStats } };
+  }
+  render(visibleCompanion());
   const host=document.createElement('div'), dot=document.createElement('div'), intro=document.createElement('video');
   host.className='gar-root';host.hidden=true;root.append(host);
   dot.className='marker-calibration';dot.hidden=true;document.body.append(dot);
@@ -84,7 +88,7 @@ function mountOutput(){
   document.querySelector('.projection-bg-video').remove();
   const stopIntro=()=>{intro.pause();intro.hidden=true;};
   intro.addEventListener('ended',stopIntro);
-  let calibrationTimer,reportFrame=0,gameView=null,lastReport=0;
+  let calibrationTimer,reportFrame=0,lastReport=0,lastGameKey='';
   function reportBounds(){
       const rects=[...root.querySelectorAll('.projection-character,.projection-bubble,.gar-root')]
         .filter(element=>!element.closest('[hidden]')&&Number(getComputedStyle(element).opacity)>.1)
@@ -105,7 +109,22 @@ function mountOutput(){
     if(active)calibrationTimer=setTimeout(()=>setCalibration(false),2500);
   }
   const motion=createFollowerMotion(root,report);
-  const redraw=()=>motion.redraw();
+  const redraw=()=>{ render(visibleCompanion()); motion.redraw(); };
+  function renderView() {
+    const view = legacyGame || projectionGame(snapshot?.game);
+    const key = JSON.stringify(view);
+    if (key !== lastGameKey) {
+      lastGameKey = key;
+      host.hidden = !view;
+      root.querySelector('.projection-scene').hidden = Boolean(view);
+      if (view) host.innerHTML = renderGameProjection(view);
+      else host.replaceChildren();
+      reportBounds();
+    }
+    redraw();
+  }
+  const presentation = connectProjectionSession(sessionId, value => { snapshot = value; renderView(); });
+  void presentation.refresh();
   window.addEventListener('message',event=>{
     if(event.origin!==location.origin||event.source!==controller||!event.data?.projectionControl)return;
     const message=event.data;
@@ -113,12 +132,11 @@ function mountOutput(){
     else if(message.type==='follow')motion.update(message.point,message.stoneMode);
     else if(message.type==='calibration')setCalibration(message.calibrating,message.target);
     else if(message.type==='game'){
-      gameView=message.view;
-      host.hidden=!gameView;root.querySelector('.projection-scene').hidden=Boolean(gameView);
-      if(gameView)host.innerHTML=renderGameProjection(gameView);
-      else host.replaceChildren();
-      reportBounds();
-      render(getState());redraw();
+      legacyGame=message.view;
+      renderView();
+    }else if(message.type==='demo-preview'){
+      demoPreview=message.preview;
+      redraw();
     }else if(message.type==='intro'){
       if(!intro.src)intro.src='./开场视频.mp4';
       intro.currentTime=0;intro.hidden=false;void intro.play().catch(stopIntro);
@@ -129,14 +147,51 @@ function mountOutput(){
   document.addEventListener('keydown',event=>{if(event.key.toLowerCase()==='f')full();});
   document.addEventListener('fullscreenchange',()=>{redraw();reportBounds();});
   window.addEventListener('resize',redraw);
-  const heartbeat=setInterval(reportBounds,1000);
-  window.addEventListener('pagehide',()=>{clearInterval(heartbeat);send({type:'closed'});});
-  subscribe(redraw);subscribePresentation(redraw);
+  window.visualViewport?.addEventListener('resize', redraw);
+  const heartbeat=controller ? setInterval(reportBounds,1000) : undefined;
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    clearInterval(heartbeat); presentation.close(); localVoice.close(); send({type:'closed'});
+  });
+  localVoice.subscribe(redraw);
   send({type:'ready'});reportBounds();
 }
 
-function mountControls(){
-let displayWindow,displayGeometry,displayRects,displayBoard,presentedGame=null;
+function observationSpeech(snapshot) {
+  const { message, advice, observation } = snapshot?.observation || {};
+  if (typeof message !== 'string' || !message.trim()) return {};
+  // A later saved reply takes over the bubble after this one-shot observation.
+  if (Date.parse(snapshot.companion?.updatedAt) > Date.parse(observation?.observedAt)) return {};
+  const speech = typeof advice === 'string' && advice.trim() && !message.includes(advice)
+    ? `${message}\n${advice}` : message;
+  return { speech };
+}
+
+async function mountControls(){
+const [
+  { getState, subscribe, subscribePresentation },
+  { getDemoCharacterState, subscribeDemo },
+  { mountLiveUI }, { discoverLocalAI }, { mountCameraOverlay }, { voiceGameTools },
+] = await Promise.all([
+  import('./state.js'), import('./demo.js'), import('./live-ui.js'), import('./live.js'),
+  import('./camera-overlay.mjs'), import('./voice-games.js'),
+]);
+let displayWindow,displayGeometry,displayRects,displayBoard,legacyGame=null,managedGame=null;
+let presentedGame = null;
+let snapshot;
+const visibleCompanion = () => {
+  const state = getState();
+  // Live microphone captions and demo scenes have priority over the last explicit observation.
+  const speaking = ['speaking', 'listening', 'thinking'].includes(state.motion);
+  return getDemoCharacterState(speaking ? state : { ...state, ...observationSpeech(snapshot) });
+};
+const repaint = () => render(visibleCompanion());
+repaint();
+subscribe(repaint);
+subscribePresentation(repaint);
+subscribeDemo(() => { repaint(); sendDemoPreview(); });
+window.addEventListener('resize', repaint);
+window.visualViewport?.addEventListener('resize', repaint);
 const output={
   connected:()=>Boolean(displayWindow&&!displayWindow.closed),
   geometry:()=>displayWindow&&!displayWindow.closed?displayGeometry:undefined,
@@ -144,6 +199,14 @@ const output={
   board:()=>output.geometry()?displayBoard:null,
   send:message=>{if(displayWindow&&!displayWindow.closed)displayWindow.postMessage({projectionControl:true,...message},location.origin);},
 };
+function sendDemoPreview() {
+  const state = visibleCompanion();
+  const preview = state.demoStep !== undefined ? Object.fromEntries(
+    ['character', 'mood', 'motion', 'speech', 'energy', 'intimacy', 'growth', 'growthStage',
+      'flowerCount', 'flowerStyle', 'demoStep', 'demoGrowthFrame'].map(key => [key, state[key]]),
+  ) : null;
+  output.send({ type: 'demo-preview', preview });
+}
 window.addEventListener('message',event=>{
   if(event.origin!==location.origin||!event.source||!event.data?.projectionOutput)return;
   if(event.source!==displayWindow){
@@ -153,10 +216,12 @@ window.addEventListener('message',event=>{
       if(event.source.opener!==window||sender.origin!==location.origin||sender.pathname!==location.pathname||sender.searchParams.get('display')!=='1')return;
     }catch{return;}
     displayWindow=event.source;displayGeometry=undefined;displayRects=undefined;
-    output.send({type:'game',view:presentedGame});
+    output.send({type:'game',view:legacyGame});
   }
   const message=event.data;
-  if(message.type==='ready'){output.send({type:'game',view:presentedGame});output.send({type:'report-bounds'});}
+  if(message.type==='ready'){
+    output.send({type:'game',view:legacyGame});sendDemoPreview();output.send({type:'report-bounds'});
+  }
   if(message.type==='bounds'){
     const changed=JSON.stringify(displayGeometry)!==JSON.stringify(message.geometry);
     displayGeometry=message.geometry;displayRects=message.rects;displayBoard=message.board;
@@ -170,12 +235,12 @@ document.querySelector('#projection-black').after(openDisplay);
 openDisplay.onclick=()=>{
   if(output.connected()){output.send({type:'report-bounds'});displayWindow.focus();return;}
   const url=new URL('projection.html',location.href);url.searchParams.set('display','1');
+  if (sessionId !== 'default') url.searchParams.set('session', sessionId);
   displayGeometry=undefined;displayRects=undefined;
   displayWindow=window.open(url,'yatuan-clean-output','popup,width=1000,height=650');
   if(displayWindow)document.querySelector('#projection-black').click();
   else document.querySelector('.projection-tools span').textContent='请允许弹出投影窗口';
 };
-const sendGame=view=>{if(presentedGame?.game!==view?.game)displayBoard=null;presentedGame=view;output.send({type:'game',view});};
 document.querySelector('#projection-fullscreen').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -185,40 +250,58 @@ document.querySelector('#projection-fullscreen').onclick = async () => {
   }
 };
 
-let voiceGame,physicalMove=false;
+const presentation = connectProjectionSession(sessionId, value => {
+  const firstSnapshot = !snapshot;
+  snapshot = value;
+  managedGame = projectionGame(value.game);
+  if (firstSnapshot && managedGame && root.hidden && params.get('ar') !== '1' && !legacyGame) {
+    document.querySelector('#projection-black').click();
+  }
+  updateGameView();
+}, {
+  onConnection: connected => {
+    document.querySelector('#projection-sync').textContent = connected ? '会话已同步' : '正在重连会话';
+  },
+});
+async function runGame(command) {
+  if (!command.name) return command;
+  const result = await presentation.action(command.name, command.input);
+  if (result.ok && command.name === 'start' && gameProjection.isActive()) gameProjection.clear();
+  return result;
+}
 const liveUI=mountLiveUI({
   realtimeTools: voiceGameTools,
-  onRealtimeToolCall: item => {
-    if (!voiceGame) return { ok: false, message: '游戏正在准备，请稍后再试。' };
-    if (!voiceGame.isActive() && gameProjection.isActive() && item.name === 'operate_tabletop_game') {
+  onRealtimeToolCall: async item => {
+    if (gameProjection.isActive() && item.name === 'operate_tabletop_game') {
       return { ok: false, message: '当前棋盘由其他窗口控制。请先说开始一局语音对局。' };
     }
-    const result = voiceGame.handleTool(item);
+    const command = commandFromVoice(item, snapshot?.game);
+    const { view: _view, changed: _changed, ...result } = await runGame(command);
     if (item.name === 'open_tabletop_game' && result.ok && root.hidden) {
       return { ...result, message: `${result.message} 若要看到 AR 棋盘，请连接摄像头并识别白纸或手动圈定桌面。` };
     }
     return result;
   },
 });
-overlay=mountCameraOverlay({root,liveUI,output,restoreProjection:()=>render(getState()),physical:{
-  game:()=>voiceGame?.snapshot(),
+overlay=mountCameraOverlay({root,liveUI,output,restoreProjection:repaint,physical:{
+  game:()=>legacyGame ? null : snapshot?.game,
   play:async(row,column,image)=>{
-    const snapshot=voiceGame.snapshot(), revision=voiceGame.revision();
-    const size=snapshot?.kind==='chess'?15:3,index=(row-1)*size+column-1;
-    if(!snapshot||snapshot.game.board[index]!==0)return {ok:false,message:'这个位置不能落子'};
+    const board = snapshot?.game;
+    const size=board?.kind==='chess'?15:3,index=(row-1)*size+column-1;
+    if(legacyGame || board?.game.board?.[index]!==0)return {ok:false,message:'这个位置不能落子'};
     let suggestion;
     try{
       const response=await fetch('/api/v1/vision/game-move',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({game:snapshot.kind,board:snapshot.game.board,index,image}),
+        body:JSON.stringify({game:board.kind,board:board.game.board,index,image}),
         signal:AbortSignal.timeout(4300),
       });
       if(response.ok)suggestion=(await response.json()).suggestion;
     }catch{}
-    if(revision!==voiceGame.revision())return {ok:false,message:'棋局已变化，请在当前棋盘重新落子'};
-    physicalMove=true;
-    try{return voiceGame.placePhysical(row,column,suggestion);}
-    finally{physicalMove=false;}
+    if (legacyGame || board.gameId !== snapshot?.game?.gameId || board.revision !== snapshot?.game?.revision) {
+      return {ok:false,message:'棋局已变化，请在当前棋盘重新落子'};
+    }
+    return runGame(gameCommand('place', board, { row, column, suggestion }));
   },
 }});
 const voiceButton = document.querySelector('#projection-voice');
@@ -270,49 +353,87 @@ gameHost.className = 'gar-root';
 gameHost.hidden = true;
 root.append(gameHost);
 const companionButton = document.querySelector('#projection-companion');
+const gamePicker = document.querySelector('#projection-game-kind');
+const gameActions = document.querySelector('#projection-game-actions');
+const gameNotice = document.querySelector('#projection-game-notice');
 let gameRenderKey = '';
-const gameProjection = createGameProjectionController({ onUpdate(view) {
-  sendGame(view);
+function updateGameView() {
+  const view = legacyGame || managedGame;
+  const interactive = Boolean(managedGame && !legacyGame);
+  if (presentedGame?.game !== view?.game) displayBoard = null;
+  presentedGame = view;
+  root.toggleAttribute('data-game-input', interactive);
   root.querySelector('.projection-scene').hidden = Boolean(view);
   gameHost.hidden = !view;
   companionButton.hidden = !view;
-  if (view) {
-    const key = JSON.stringify(view);
-    if (key !== gameRenderKey) gameHost.innerHTML = renderGameProjection(view);
+  const key = JSON.stringify([view, interactive]);
+  if (key !== gameRenderKey) {
     gameRenderKey = key;
-  } else {
-    gameHost.replaceChildren();
-    gameRenderKey = '';
+    if (view) gameHost.innerHTML = renderGameProjection(view, { interactive });
+    else gameHost.replaceChildren();
+    gameActions.replaceChildren();
+    if (interactive) {
+      gamePicker.value = managedGame.game;
+      const game = managedGame.snapshot.game;
+      const actions = managedGame.game === 'monopoly'
+        ? (game.phase === 'roll' ? [['roll','掷骰子']] : game.phase === 'decision'
+          ? [['buy','购买'],['skip','跳过']] : ['event','turn-end'].includes(game.phase) ? [['continue','继续']] : [])
+        : game.moves.length ? [['undo','悔棋']] : [];
+      for (const [action, label] of [...actions, ['restart','重新开始']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.gameAction = action;
+        button.textContent = label;
+        gameActions.append(button);
+      }
+    }
   }
-  render(getState());
+  repaint();
+}
+const gameProjection = createGameProjectionController({ onUpdate(view) {
+  legacyGame = view;
+  output.send({ type:'game', view: legacyGame });
+  updateGameView();
 } });
-voiceGame = createVoiceGameController({ onChange(kind, snapshot) {
-  if(physicalMove&&snapshot)snapshot.physicalReply=true;
-  if (!kind) {
-    root.querySelector('.projection-scene').hidden = false;
-    gameHost.hidden = true; companionButton.hidden = true; gameHost.replaceChildren();
-  } else {
-    if (gameProjection.isActive()) gameProjection.clear();
-    root.querySelector('.projection-scene').hidden = true;
-    gameHost.hidden = false; companionButton.hidden = false;
-    gameHost.innerHTML = renderGameProjection({ game: kind, snapshot, connected: true });
-    const caption = gameHost.querySelector('.gar-voice-caption');
-    if (caption) caption.textContent = getState().speech;
-  }
-  sendGame(kind?{game:kind,snapshot,connected:true}:null);
-  render(getState());
-} });
+
+let manualPending = false;
+async function manualGame(action, input) {
+  if (manualPending) return;
+  manualPending = true;
+  gameNotice.textContent = '正在更新棋局…';
+  try {
+    const result = await runGame(gameCommand(action, snapshot?.game, input));
+    gameNotice.textContent = result.message || '';
+  } finally { manualPending = false; }
+}
+document.querySelector('#projection-game-start').addEventListener('click', () => {
+  if (root.hidden) document.querySelector('#projection-black').click();
+  void manualGame('start', { game: gamePicker.value });
+});
+gameActions.addEventListener('click', event => {
+  const action = event.target.closest('[data-game-action]')?.dataset.gameAction;
+  if (action && !legacyGame) void manualGame(action);
+});
+gameHost.addEventListener('click', event => {
+  if (!managedGame || legacyGame) return;
+  const cell = event.target.closest('[data-projection-cell]');
+  if (!cell) return;
+  const index = Number(cell.dataset.projectionCell);
+  const size = managedGame.game === 'chess' ? 15 : 3;
+  void manualGame('place', { row: Math.floor(index / size) + 1, column: index % size + 1 });
+});
 companionButton.addEventListener('click', () => {
-  if (voiceGame.isActive()) voiceGame.clear();
-  else gameProjection.clear();
+  if (gameProjection.isActive()) gameProjection.clear();
+  if (managedGame) void manualGame('end');
 });
 window.addEventListener('message', event => {
   if (event.origin !== location.origin || event.data?.type !== GAME_AR_MESSAGE || !validGameSelection(event.data)) return;
-  voiceGame.discard();
   gameProjection.select(event.data);
 });
 document.documentElement.dataset.gameArReady = '1';
-window.addEventListener('pagehide', () => gameProjection.clear(), { once: true });
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) { presentation.close(); gameProjection.clear(); }
+});
 const launchUrl=new URL(location.href);
 const autoConnect=launchUrl.searchParams.get('ar')==='1';
 const initialGame = { game: launchUrl.searchParams.get('game'), room: launchUrl.searchParams.get('room') };
@@ -321,5 +442,9 @@ if(autoConnect){launchUrl.searchParams.delete('ar');history.replaceState(history
 overlay.open(autoConnect);
 document.querySelector('#projection-live').onclick=()=>liveUI.open();
 discoverLocalAI();
+void presentation.refresh();
 }
+
+if (outputOnly) mountOutput();
+else void mountControls();
 

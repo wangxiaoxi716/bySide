@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 
 export class ChatRequest {
   @ApiProperty({ type: String, description: '伙伴要回复的文字', maxLength: 1000, example: '你好' }) text!: string;
@@ -48,6 +48,15 @@ export class SnapshotResponse {
   @ApiProperty({ type: CompanionRecord }) companion!: CompanionRecord;
   @ApiProperty({ type: [MessageRecord], description: '最近 200 条消息，按时间从旧到新' }) messages!: MessageRecord[];
   @ApiProperty({ type: [MemoryRecord] }) memories!: MemoryRecord[];
+}
+class DisplayCompanion extends OmitType(CompanionRecord, ['lastChatGrowth'] as const) {}
+export class PresentationSnapshot {
+  @ApiProperty({ type: String }) sessionId!: string;
+  @ApiProperty({ type: Number, description: '当前展示版本' }) revision!: number;
+  @ApiProperty({ type: DisplayCompanion }) companion!: DisplayCompanion;
+  @ApiProperty({ type: 'object', nullable: true, additionalProperties: true }) game!: object | null;
+  @ApiProperty({ type: 'object', nullable: true, additionalProperties: true }) voice!: object | null;
+  @ApiProperty({ type: 'object', nullable: true, additionalProperties: true }) observation!: object | null;
 }
 export class SpeechRequest { @ApiProperty({ type: String, maxLength: 1600 }) text!: string }
 export class SpeechResponse {

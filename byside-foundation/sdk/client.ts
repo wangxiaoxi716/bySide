@@ -1,11 +1,16 @@
 /** bySide local API v1. Keep provider credentials on the server. */
 export type ExtensionPermission = 'read' | 'growth' | 'respond';
-export type EventType = 'companion.updated' | 'message.created' | 'memory.changed' | 'memory.deleted' | 'vision.observed' | 'device.changed';
+export type EventType = 'companion.updated' | 'message.created' | 'memory.changed' | 'memory.deleted' | 'vision.observed' | 'device.changed' | 'game.updated';
+export interface ActionContract { input: Record<string, unknown>; output: Record<string, unknown> }
 export interface ExtensionManifest {
-  protocolVersion: '1.0'; id: string; name: string; url: string;
+  protocolVersion: '1.0' | '1.1'; id: string; name: string; url: string;
   permissions: ExtensionPermission[]; actions: string[]; events: EventType[];
+  actionSchemas?: Record<string, ActionContract>;
 }
-export interface ExtensionRegistration extends ExtensionManifest { token: string }
+export type ExtensionRegistration = Omit<ExtensionManifest, 'name' | 'url' | 'actions' | 'events'> & {
+  actions: string[] | null; events: EventType[] | null; token: string;
+};
+export interface ActionRequest<T> { requestId: string; sessionId: string; input: T }
 export interface Companion {
   id: string; character: string; personality: string; mood: string; motion: string;
   speech: string; growth: number; growthStage: number; intimacy: number; energy: number;
@@ -29,6 +34,20 @@ export interface DesktopObservation {
   foods: { name: string; group: string; certain: boolean; colorTone?: 'light' | 'dark' | 'unknown'; classificationBasis?: 'user-specified-test'; visualCertain?: boolean }[];
   observedAt: string;
   foodReferences?: FoodReference[];
+  objects?: { name: string; certain: boolean }[];
+}
+export interface GameView {
+  kind: 'chess' | 'tic-tac-toe' | 'monopoly';
+  gameId: string; revision: number; game: Record<string, unknown>;
+  mode: 'solo' | 'pet'; speech: string; lastCard: unknown; lastRoll: unknown;
+}
+export interface GameActionResult {
+  ok: boolean; message: string; view: GameView | null; revision: number; changed: boolean; code?: 'STALE_GAME';
+}
+export interface PresentationSnapshot {
+  sessionId: string; revision: number; companion: Companion;
+  game: GameView | null; voice: { motion: string; speech: string } | null;
+  observation: { observation: DesktopObservation; message: string; advice: string | null } | null;
 }
 export type RealtimeCommand =
   | { type: 'session.start'; fullDuplex?: boolean; desktopVision?: boolean; tools?: RealtimeTool[] }
@@ -64,11 +83,16 @@ class HttpClient {
 
 export class BySideClient extends HttpClient {
   constructor(baseUrl?: string) { super(baseUrl); }
-  capabilities() { return this.request<{ apiVersion: string; extensionProtocolVersion: string; permissions: Record<string, string>; eventTypes: EventType[]; speech: { synthesis: string; recognition: string; realtime: string; recognitionAudio: string } }>('/capabilities'); }
+  capabilities() { return this.request<{ apiVersion: string; extensionProtocolVersion: string; extensionProtocolVersions?: string[]; builtInActions?: Record<string, Record<string, ActionContract>>; permissions: Record<string, string>; eventTypes: EventType[]; speech: { synthesis: string; recognition: string; realtime: string; recognitionAudio: string } }>('/capabilities'); }
   snapshot() { return this.request<Snapshot>('/snapshot'); }
+  presentation(sessionId = 'default', signal?: AbortSignal) { return this.request<PresentationSnapshot>(`/sessions/${encodeURIComponent(sessionId)}/presentation`, 'GET', undefined, signal); }
+  presentationEvents(sessionId = 'default') { return new EventSource(`${this.baseUrl}/sessions/${encodeURIComponent(sessionId)}/presentation/events`); }
   chat(text: string, requestId = crypto.randomUUID(), signal?: AbortSignal) { return this.request<{ requestId: string; message: ChatMessage }>('/chat', 'POST', { text, requestId }, signal); }
   registerExtension(manifest: ExtensionManifest) { return this.request<ExtensionRegistration>('/extensions', 'POST', manifest); }
   invokeAction<T = unknown>(id: string, action: string, input: unknown) { return this.request<T>(`/extensions/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`, 'POST', input); }
+  invokeSessionAction<T = unknown>(id: string, action: string, command: ActionRequest<unknown>, signal?: AbortSignal) {
+    return this.request<T>(`/extensions/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`, 'POST', command, signal);
+  }
   events(after = 0) { return new EventSource(`${this.baseUrl}/events?after=${after}`); }
   /** Binary uplink: 20 ms PCM s16le 16 kHz mono; binary downlink: PCM s16le 24 kHz mono. */
   realtimeSpeech(options: { fullDuplex?: boolean; desktopVision?: boolean; tools?: RealtimeTool[] } = {}) {
