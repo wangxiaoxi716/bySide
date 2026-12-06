@@ -6,6 +6,7 @@ import { createFollowerMotion } from './marker-follow.mjs';
 import { readProjectedBoard } from './physical-chess.mjs';
 import { createPresentationChannel } from './presentation.mjs';
 import { commandFromVoice, connectProjectionSession, gameCommand, projectionGame } from './projection-session.mjs';
+import { subscribeDeskDevice } from './desk-device.mjs';
 
 const root = document.querySelector('#projection-root');
 const SCENE_WIDTH = 510;
@@ -63,6 +64,9 @@ function render(s) {
 
 function mountOutput() {
   const controller=window.opener;
+  const preview = params.get('preview') === '1';
+  const bridged = preview && window.parent !== window;
+  const interactive = bridged && params.get('control') === '1';
   const send=message=>controller?.postMessage({projectionOutput:true,...message},location.origin);
   const localVoice = createPresentationChannel({ channel: typeof BroadcastChannel === 'function'
     ? new BroadcastChannel('yatuan-companion:presentation:v1') : null });
@@ -80,6 +84,7 @@ function mountOutput() {
         scale: companion.projectionScale, showStats: companion.showStats } };
   }
   render(visibleCompanion());
+  root.toggleAttribute('data-game-input', interactive);
   const host=document.createElement('div'), dot=document.createElement('div'), intro=document.createElement('video');
   host.className='gar-root';host.hidden=true;root.append(host);
   dot.className='marker-calibration';dot.hidden=true;document.body.append(dot);
@@ -89,16 +94,27 @@ function mountOutput() {
   const stopIntro=()=>{intro.pause();intro.hidden=true;};
   intro.addEventListener('ended',stopIntro);
   let calibrationTimer,reportFrame=0,lastReport=0,lastGameKey='';
+  function projectionRects() {
+    return [...root.querySelectorAll('.projection-character,.projection-bubble,.projection-stats,.gar-root')]
+      .filter(element => !element.closest('[hidden]') && getComputedStyle(element).visibility === 'visible')
+      .map(element => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { left, right, top, bottom };
+      })
+      .filter(rect => rect.left < rect.right && rect.top < rect.bottom);
+  }
+  function screenGeometry() {
+    const fullscreen = Boolean(document.fullscreenElement) ||
+      (Math.abs(innerWidth - screen.width) <= 2 && Math.abs(innerHeight - screen.height) <= 2);
+    return [innerWidth, innerHeight, devicePixelRatio, screenX, screenY, fullscreen];
+  }
   function reportBounds(){
-      const rects=[...root.querySelectorAll('.projection-character,.projection-bubble,.gar-root')]
-        .filter(element=>!element.closest('[hidden]')&&Number(getComputedStyle(element).opacity)>.1)
-        .map(element=>{const {left,right,top,bottom}=element.getBoundingClientRect();return {left,right,top,bottom};});
-      const fullscreen=Boolean(document.fullscreenElement)||(Math.abs(innerWidth-screen.width)<=2&&Math.abs(innerHeight-screen.height)<=2);
-      send({type:'bounds',geometry:[innerWidth,innerHeight,devicePixelRatio,screenX,screenY,fullscreen],rects,board:readProjectedBoard(root)});
-      lastReport=performance.now();
+    if (!controller) return;
+    send({type:'bounds',geometry:screenGeometry(),rects:projectionRects(),board:readProjectedBoard(root)});
+    lastReport=performance.now();
   }
   function report(){
-    if(reportFrame||performance.now()-lastReport<60)return;
+    if(!controller||reportFrame||performance.now()-lastReport<60)return;
     reportFrame=requestAnimationFrame(()=>{reportFrame=0;reportBounds();});
   }
   function setCalibration(active,target){
@@ -117,16 +133,61 @@ function mountOutput() {
       lastGameKey = key;
       host.hidden = !view;
       root.querySelector('.projection-scene').hidden = Boolean(view);
-      if (view) host.innerHTML = renderGameProjection(view);
+      if (view) host.innerHTML = renderGameProjection(view, { interactive: interactive && !legacyGame });
       else host.replaceChildren();
       reportBounds();
     }
     redraw();
   }
-  const presentation = connectProjectionSession(sessionId, value => { snapshot = value; renderView(); });
-  void presentation.refresh();
+  function showSnapshot(value) {
+    snapshot = value;
+    renderView();
+  }
+  let lastCalibration = '';
+  function mirrorDevice(device) {
+    const { settings, output } = device || {};
+    motion.update(settings?.enabled && output?.online ? output.point ?? undefined : undefined, settings?.target !== 'marker');
+    const active = Boolean(output?.online && output.calibrationActive);
+    const target = active ? output.dot : null;
+    const key = JSON.stringify([active, target]);
+    if (key !== lastCalibration) {
+      lastCalibration = key;
+      setCalibration(active, target);
+    }
+  }
+  const presentation = bridged ? null : connectProjectionSession(sessionId, showSnapshot);
+  void presentation?.refresh();
+  let closeDevice, closed = false;
+  if (preview && !bridged && sessionId === 'default') {
+    closeDevice = subscribeDeskDevice(mirrorDevice, () => mirrorDevice(null));
+  } else if (!controller && sessionId === 'default' && window.top === window && ['127.0.0.1', 'localhost'].includes(location.hostname)) {
+    void import('./desk-projector.mjs').then(({ mountDeskProjector }) => {
+      if (closed) return;
+      closeDevice = mountDeskProjector({
+        root, motion, geometry: screenGeometry, rects: projectionRects, board: () => readProjectedBoard(root),
+        setCalibration, physical: { game: () => snapshot?.game, play: (row, column, image) =>
+          playPhysicalMove(() => snapshot?.game, command => presentation.action(command.name, command.input), row, column, image) },
+      });
+    });
+  }
+  if (interactive) host.addEventListener('click', event => {
+    const cell = event.target.closest('[data-projection-cell]');
+    if (!cell || !snapshot?.game || legacyGame) return;
+    const size = snapshot.game.kind === 'chess' ? 15 : 3;
+    const index = Number(cell.dataset.projectionCell);
+    window.parent.postMessage({
+      deskConsole: 'place', gameId: snapshot.game.gameId, revision: snapshot.game.revision,
+      row: Math.floor(index / size) + 1, column: index % size + 1,
+    }, location.origin);
+  });
   window.addEventListener('message',event=>{
-    if(event.origin!==location.origin||event.source!==controller||!event.data?.projectionControl)return;
+    if (event.origin !== location.origin) return;
+    if (bridged && event.source === window.parent && event.data?.deskConsole === 'sync') {
+      if (event.data.snapshot?.sessionId === sessionId) showSnapshot(event.data.snapshot);
+      if ('device' in event.data) mirrorDevice(event.data.device);
+      return;
+    }
+    if(event.source!==controller||!event.data?.projectionControl)return;
     const message=event.data;
     if(message.type==='report-bounds')reportBounds();
     else if(message.type==='follow')motion.update(message.point,message.stoneMode);
@@ -143,18 +204,44 @@ function mountOutput() {
     }else if(message.type==='stop-intro')stopIntro();
   });
   const full=()=>{if(!document.fullscreenElement)void document.documentElement.requestFullscreen().catch(()=>{});};
-  document.addEventListener('dblclick',full);
-  document.addEventListener('keydown',event=>{if(event.key.toLowerCase()==='f')full();});
+  if (!preview) {
+    document.addEventListener('dblclick',full);
+    document.addEventListener('keydown',event=>{if(event.key.toLowerCase()==='f')full();});
+  }
   document.addEventListener('fullscreenchange',()=>{redraw();reportBounds();});
   window.addEventListener('resize',redraw);
   window.visualViewport?.addEventListener('resize', redraw);
   const heartbeat=controller ? setInterval(reportBounds,1000) : undefined;
   window.addEventListener('pagehide', event => {
     if (event.persisted) return;
-    clearInterval(heartbeat); presentation.close(); localVoice.close(); send({type:'closed'});
+    closed = true;
+    closeDevice?.();
+    clearInterval(heartbeat); presentation?.close(); localVoice.close(); send({type:'closed'});
   });
   localVoice.subscribe(redraw);
+  if (bridged) window.parent.postMessage({ deskConsole: 'ready' }, location.origin);
   send({type:'ready'});reportBounds();
+}
+
+async function playPhysicalMove(currentGame, runGame, row, column, image) {
+  const board = currentGame();
+  const size = board?.kind === 'chess' ? 15 : 3;
+  const index = (row - 1) * size + column - 1;
+  if (board?.game.board?.[index] !== 0) return { ok: false, message: '这个位置不能落子' };
+  let suggestion;
+  try {
+    const response = await fetch('/api/v1/vision/game-move', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: board.kind, board: board.game.board, index, image }),
+      signal: AbortSignal.timeout(4300),
+    });
+    if (response.ok) suggestion = (await response.json()).suggestion;
+  } catch { /* The game engine still plays its turn if vision is unavailable. */ }
+  const latest = currentGame();
+  if (board.gameId !== latest?.gameId || board.revision !== latest?.revision) {
+    return { ok: false, message: '棋局已变化，请在当前棋盘重新落子' };
+  }
+  return runGame(gameCommand('place', board, { row, column, suggestion }));
 }
 
 function observationSpeech(snapshot) {
@@ -283,26 +370,10 @@ const liveUI=mountLiveUI({
     return result;
   },
 });
+const currentGame = () => legacyGame ? null : snapshot?.game;
 overlay=mountCameraOverlay({root,liveUI,output,restoreProjection:repaint,physical:{
-  game:()=>legacyGame ? null : snapshot?.game,
-  play:async(row,column,image)=>{
-    const board = snapshot?.game;
-    const size=board?.kind==='chess'?15:3,index=(row-1)*size+column-1;
-    if(legacyGame || board?.game.board?.[index]!==0)return {ok:false,message:'这个位置不能落子'};
-    let suggestion;
-    try{
-      const response=await fetch('/api/v1/vision/game-move',{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({game:board.kind,board:board.game.board,index,image}),
-        signal:AbortSignal.timeout(4300),
-      });
-      if(response.ok)suggestion=(await response.json()).suggestion;
-    }catch{}
-    if (legacyGame || board.gameId !== snapshot?.game?.gameId || board.revision !== snapshot?.game?.revision) {
-      return {ok:false,message:'棋局已变化，请在当前棋盘重新落子'};
-    }
-    return runGame(gameCommand('place', board, { row, column, suggestion }));
-  },
+  game:currentGame,
+  play:(row,column,image)=>playPhysicalMove(currentGame,runGame,row,column,image),
 }});
 const voiceButton = document.querySelector('#projection-voice');
 const voiceStatus = document.querySelector('#projection-voice-status');

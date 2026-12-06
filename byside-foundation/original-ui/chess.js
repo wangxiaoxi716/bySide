@@ -1,4 +1,5 @@
 import { BOARD_SIZE, createGame, playMove, undoRound, chooseMove } from './chess-core.js';
+import { randomId as uid } from './random-id.mjs';
 import { createChessSession } from './chess-session.js';
 import { mountChessVision } from './chess-vision-ui.js';
 import { updateProjectionBinding } from './chess-projection-geometry.js';
@@ -7,7 +8,6 @@ import { characterArt, icon, esc } from './stage.js';
 // This optional room owns only its chess session. It never changes the original
 // companion's chat, growth, memories, camera, microphone, or stored preferences.
 const $ = selector => document.querySelector(selector);
-const uid = () => crypto.randomUUID();
 // Each control page is an independent room. Reopening a copied link must never
 // replace the owner of an existing game in another tab.
 const roomId = uid();

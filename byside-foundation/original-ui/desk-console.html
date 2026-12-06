@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5ed">
+  <title>芽团 · 桌面调试台</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="desk-console.css">
+</head>
+<body>
+  <main class="desk">
+    <header class="desk-header">
+      <div class="brand">
+        <img src="icon.svg" alt="" width="44" height="44">
+        <h1>芽团调试台</h1>
+      </div>
+      <div class="header-actions">
+        <span id="connection" class="indicator" role="status">连接 RDK 中</span>
+        <a href="index.html">回到小屋</a>
+      </div>
+    </header>
+
+    <div class="monitors">
+      <section class="card monitor" aria-labelledby="projection-heading">
+        <div class="card-heading">
+          <h2 id="projection-heading">投影输出</h2>
+          <span id="output-status" class="indicator" role="status">等待投影同步</span>
+        </div>
+        <div class="screen">
+          <iframe id="output-preview" title="芽团投影同步预览"
+            src="projection.html?display=1&amp;preview=1&amp;control=1&amp;session=default"></iframe>
+        </div>
+      </section>
+
+      <section class="card monitor" aria-labelledby="camera-heading">
+        <div class="card-heading">
+          <h2 id="camera-heading">桌面摄像头 <span id="camera-label"></span></h2>
+          <button id="camera-pause" type="button" disabled>暂停预览</button>
+        </div>
+        <div class="screen camera-screen">
+          <img id="camera-preview" alt="RDK 桌面摄像头画面" hidden>
+          <span id="camera-status" role="status">等待板端摄像头</span>
+        </div>
+      </section>
+    </div>
+
+    <div class="controls">
+      <div class="control-stack">
+        <section class="card tool" aria-labelledby="game-heading">
+          <div class="card-heading">
+            <h2 id="game-heading">桌游</h2>
+            <button type="button" id="game-exit" disabled>退出桌游</button>
+          </div>
+          <div id="game-choices" class="button-row" aria-label="选择桌游">
+            <button type="button" data-game="chess" aria-pressed="false" disabled>五子棋</button>
+            <button type="button" data-game="tic-tac-toe" aria-pressed="false" disabled>井字棋</button>
+            <button type="button" data-game="monopoly" aria-pressed="false" disabled>大富翁</button>
+          </div>
+          <div id="game-actions" class="button-row" hidden></div>
+          <p class="notice" id="game-notice" role="status">选择一项开始</p>
+        </section>
+
+        <section class="card tool" aria-labelledby="tracking-heading">
+          <div class="card-heading">
+            <h2 id="tracking-heading">芽团跟踪</h2>
+            <label class="switch">
+              <input id="tracking-toggle" type="checkbox" role="switch" aria-label="开启芽团跟踪" disabled>
+              <span class="switch-track" aria-hidden="true"></span>
+              <span id="tracking-label">关闭</span>
+            </label>
+          </div>
+          <div class="button-row">
+            <label class="target">追踪目标
+              <select id="tracking-target" disabled>
+                <option value="marker">ArUco 标签</option>
+                <option value="blue-tag">蓝白小标签</option>
+                <option value="stone">白棋子</option>
+              </select>
+            </label>
+            <button id="tracking-calibrate" type="button" disabled>校准角色跟随</button>
+          </div>
+          <p class="notice" id="tracking-notice" role="status">等待设备连接</p>
+        </section>
+      </div>
+
+      <section class="card tool chat" aria-labelledby="chat-heading">
+        <div class="card-heading">
+          <h2 id="chat-heading">和芽团聊天</h2>
+          <span id="chat-mode" class="indicator" hidden>演示模式</span>
+        </div>
+        <div class="button-row chat-audio">
+          <label class="target">本机播报
+            <select id="chat-audio-mode">
+              <option value="off">关闭</option>
+              <option value="realtime" disabled>百炼原声</option>
+              <option value="system" disabled>系统语音</option>
+            </select>
+          </label>
+          <button type="button" id="chat-audio-test" hidden>试播声音</button>
+          <button type="button" id="chat-audio-stop" hidden>停止本轮播报</button>
+          <span id="chat-audio-notice" class="notice" role="status"></span>
+        </div>
+        <ol id="chat-history" class="chat-history" aria-label="聊天记录" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" type="text" aria-label="发送给芽团的消息" placeholder="给芽团发条消息…" maxlength="1000" autocomplete="off" required>
+          <button id="chat-send" type="submit" disabled>发送</button>
+        </form>
+        <div id="chat-notice" class="notice" role="status"></div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="desk-console.mjs"></script>
+</body>
+</html>

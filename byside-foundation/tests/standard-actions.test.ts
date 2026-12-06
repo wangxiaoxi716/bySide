@@ -158,6 +158,22 @@ test('standard actions join game inputs, standalone presentation, and desk obser
     assert.equal((await action('desk-observation', 'confirm-meal', 'meal-1', meal)).body.duplicate, true);
     assert.equal((await request(presentationPath)).body.companion.growth, before + 3);
     await reader.cancel();
+
+    const text = 'hello 芽团，我想玩五子棋';
+    const chat = await request('/chat', { text, requestId: 'typed-game-start' });
+    assert.equal(chat.status, 201, JSON.stringify(chat.body));
+    const typedGame = (await request(presentationPath)).body.game;
+    assert.equal(typedGame.kind, 'chess');
+    assert.match(chat.body.message.text, /执黑棋.*H8/);
+    const replay = await request('/chat', { text, requestId: 'typed-game-start' });
+    assert.equal(replay.body.message.id, chat.body.message.id);
+    assert.equal((await request(presentationPath)).body.game.gameId, typedGame.gameId);
+    const typedMove = await request('/chat', { text: 'H8', requestId: 'typed-game-place' });
+    assert.equal(typedMove.status, 201);
+    assert.equal((await request(presentationPath)).body.game.game.board[112], 1);
+    const end = await request('/chat', { text: '退出桌游', requestId: 'typed-game-end' });
+    assert.match(end.body.message.text, /结束/);
+    assert.equal((await request(presentationPath)).body.game, null);
   } finally {
     streams.abort();
     if (app && app.exitCode === null && app.signalCode === null) {

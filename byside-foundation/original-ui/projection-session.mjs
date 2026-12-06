@@ -1,3 +1,5 @@
+import { randomId } from './random-id.mjs';
+
 const gameKinds = new Set(['chess', 'tic-tac-toe', 'monopoly']);
 const operations = new Set(['roll', 'buy', 'skip', 'continue', 'undo', 'restart', 'end']);
 
@@ -44,7 +46,7 @@ export function connectProjectionSession(sessionId, onSnapshot, {
     return latest;
   }
 
-  async function action(name, input, requestId = crypto.randomUUID()) {
+  async function action(name, input, requestId = randomId()) {
     let result;
     try {
       const response = await fetcher(`/api/v1/extensions/games/actions/${encodeURIComponent(name)}`, {

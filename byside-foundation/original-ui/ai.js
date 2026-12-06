@@ -1,3 +1,5 @@
+import { randomId } from './random-id.mjs';
+
 // The foundation backend owns provider configuration and credentials.
 let configured = false;
 const config = { endpoint: '/api/v1/chat', model: '' };
@@ -10,7 +12,7 @@ export async function requestAI({ messages, imageDataUrl, signal, jsonOutput = f
   const last = [...(messages || [])].reverse().find(item => item.role === 'user');
   const prompt = typeof last?.content === 'string' ? last.content : '';
   const path = imageDataUrl ? '/vision' : '/chat';
-  const requestId = crypto.randomUUID();
+  const requestId = randomId();
   const body = imageDataUrl ? { image: imageDataUrl, prompt, requestId } : { text: prompt || '你好', requestId };
   const cancel = () => fetch(`/api/v1${path}/${requestId}/cancel`, { method: 'POST' }).catch(() => {});
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');

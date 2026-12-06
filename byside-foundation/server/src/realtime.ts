@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import WebSocket, { WebSocketServer, RawData } from 'ws';
 import type { Store } from './modules';
 import { createAudioFrameBudget } from './realtime-audio-rate';
+import { runTextGameAction, textGameCommand } from './tabletop-games';
 import { analyzeDesktop, DesktopVisionSession, desktopTool, desktopInstructions, desktopObservationFailure, validateDesktopImage, DESKTOP_TOOL_NAME, type DesktopChat } from './desktop-vision';
 
 const OPEN = WebSocket.OPEN;
@@ -63,7 +64,7 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
     owner = browser;
     const connectionId = randomUUID();
     const bailian = realtimeProvider() === 'bailian';
-    let omniVision = false, observing = false, audioSent = false, lastImage = 0;
+    let textOnly = false, omniVision = false, observing = false, audioSent = false, lastImage = 0;
     let omniSpeakingTurn = false, omniResponseActive = false, omniCancelPending = false;
     let latestImage: {image: string; at: number}|undefined;
     const omniCalls = new Map<string, any>();
@@ -78,6 +79,10 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
     const clearPresentation = () => { if (devicePresentation) { devicePresentation = false; db.setRealtimePresentation(null); } };
     const finish = () => { if (released) return; released = true; vision?.close(); typedAbort?.abort(); clearPresentation(); if (timer) clearTimeout(timer); clearTimeout(turnTimer); if (owner === browser) owner = undefined; };
     const sendProvider = (event: object) => { if (upstream?.readyState === OPEN) upstream.send(JSON.stringify(event)); };
+    const sendText = (text: string) => {
+      sendProvider({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+      sendProvider({ type: 'response.create' });
+    };
     const sendOmniImage = () => {
       if (!observing || !omniSpeakingTurn || !audioSent || !latestImage) return;
       const now = Date.now();
@@ -124,7 +129,7 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
       if (closing) return;
       if (binary) {
         const pcm = buf(raw);
-        if (!ready || !upstream || upstream.readyState !== OPEN) return;
+        if (textOnly || !ready || !upstream || upstream.readyState !== OPEN) return;
         if (pcm.length !== 640) { fail('invalid-audio', '音频需为 20 毫秒的 16 kHz 单声道 PCM'); return; }
         if (!acceptAudioFrame() || upstream.bufferedAmount > 64000) return;
         sendProvider({ type: 'input_audio_buffer.append', audio: (typedAbort ? Buffer.alloc(640) : pcm).toString('base64') });
@@ -137,6 +142,8 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
       if (command.type === 'session.close') { closeProvider(); return; }
       if (command.type === 'session.start' && !started) {
         started = true; fullDuplex = command.fullDuplex === true; devicePresentation = command.presentation === 'device';
+        textOnly = command.textOnly === true;
+        if (textOnly && !bailian) { fail('not-configured', '模型原声需要启用百炼实时模型'); return; }
         const key = bailian ? process.env.BAILIAN_API_KEY : keyConfigured();
         if (!key || (bailian && !bailianHost())) { fail('not-configured', '实时语音供应商配置不完整'); return; }
         let tools: any[]; try { tools = toolsFrom(command.tools); } catch { fail('invalid-tools', '实时语音工具清单无效'); return; }
@@ -164,6 +171,10 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
         void sessionPayload(db, tools).then(payload => {
           if (closing) return;
           baseInstructions = payload.session.instructions + (vision ? desktopInstructions() : '');
+          if (textOnly && payload.extension) {
+            const history = payload.extension.dialog.dialog_context.slice(-12);
+            baseInstructions += `\n最近对话仅供理解上下文：${JSON.stringify(history)}`;
+          }
           payload.session.instructions = baseInstructions;
           sessionConfig = payload.session;
           upstream = new WebSocket(url, { headers: bailian ? { Authorization: `Bearer ${key}` } : { 'X-Api-Key': key }, handshakeTimeout: 15000, maxPayload: 1024 * 1024 });
@@ -177,7 +188,7 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
                   modalities: ['text', 'audio'], voice: process.env.BAILIAN_REALTIME_VOICE || 'Tina',
                   instructions: baseInstructions + (omniVision ? '\n桌面实物只根据本轮新画面判断。芽团角色、花环、对话气泡、成长条以及系统的五子棋、井字棋、大富翁棋盘、棋子和骰子都是可能出现在画面里的投影，不能当作桌上实物。实体棋子和骰子也可能存在，仅在有清晰实体线索（轮廓、遮挡或立体形态）时确认；光照或重叠导致无法区分时，说明不确定，请用户放到未投影的区域。没有新画面、看不清或摄像头停用时明确说明，不用旧画面推断。' : ''),
                   input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
-                  turn_detection: { type: 'server_vad' },
+                  turn_detection: textOnly ? null : { type: 'server_vad' },
                   tools: tools.map(({ type, ...definition }) => ({ type, function: definition })),
                 } });
                 return;
@@ -305,8 +316,20 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
           lastCompletedUser = id;
           persist(() => db.voiceUser(id, content));
           emit({ type: 'transcript.final', text: content });
-          sendProvider({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: content }] } });
-          sendProvider({ type: 'response.create' });
+          if (textOnly) omniResponseActive = true;
+          const game = textOnly ? textGameCommand(content) : null;
+          if (game) {
+            persist(async () => {
+              if (closing) return;
+              const result = await runTextGameAction(db, game, id);
+              if (result.changed) await db.emit('game.updated', { sessionId: 'default', revision: result.revision, game: result.view });
+              const reply = result.message || '棋局已更新。';
+              beginReply();
+              replyRecorded = true;
+              await db.voiceReply(replyId!, reply, id);
+              if (!closing) sendText(`棋局服务已处理本轮操作。请用芽团的声音简短读出这条结果，保留结果和坐标：${JSON.stringify(reply)}`);
+            });
+          } else sendText(content);
           return;
         }
       }

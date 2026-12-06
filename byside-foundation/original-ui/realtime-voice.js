@@ -1,5 +1,6 @@
 import { beginPresentation } from './state.js';
 import { PcmFrameEncoder } from './pcm-frames.mjs';
+import { queuePcmAudio } from './pcm-playback.mjs';
 
 // Browser-side audio only. The local foundation owns the Doubao connection and key.
 export function createRealtimeVoiceSession({ fullDuplex = false, desktopVision = false, tools = [], onToolCall, onReady, onVision, onClose, onState, onTranscript, onReply, onError, onMicWarning } = {}) {
@@ -122,12 +123,11 @@ export function createRealtimeVoiceSession({ fullDuplex = false, desktopVision =
       current.socket.onmessage = event => {
         if (resources !== current || token !== generation) return;
         if (typeof event.data !== 'string') {
-          if (!(event.data instanceof ArrayBuffer) || event.data.byteLength % 2 || !current.playContext) { fail('实时语音音频格式无效', current); return; }
-          const view = new DataView(event.data), count = view.byteLength / 2;
-          const audio = current.playContext.createBuffer(1, count, 24000), channel = audio.getChannelData(0);
-          for (let i = 0; i < count; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
-          const source = current.playContext.createBufferSource(); source.buffer = audio; source.connect(current.playContext.destination);
-          const at = Math.max(current.playContext.currentTime + 0.06, current.playNext); source.start(at); current.playNext = at + audio.duration;
+          let queued;
+          try { queued = queuePcmAudio(current.playContext, event.data, current.playNext); }
+          catch { fail('实时语音音频格式无效', current); return; }
+          const { source, endsAt } = queued;
+          current.playNext = endsAt;
           current.playing.add(source);
           notify('speaking');
           source.onended = () => {

@@ -1,0 +1,19 @@
+[Unit]
+Description=BySide LAN debug ingress
+Wants=network-online.target
+Requires=byside-foundation.service
+After=network-online.target byside-foundation.service
+
+[Service]
+User=byside
+Group=byside
+WorkingDirectory=/opt/byside/bySide/byside-foundation
+Environment=PATH=/opt/byside/node/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/byside/lan-debug.env
+ExecStart=/usr/bin/env node deploy/rdk/lan-debug.cjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
