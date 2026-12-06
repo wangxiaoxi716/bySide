@@ -1,16 +1,11 @@
+import { randomId } from './random-id.mjs';
+
 // Same-browser room transport for the local chess demo. This is deliberately
 // independent of the companion's chat, memories, and persistence.
 const HEARTBEAT_MS = 3_000;
 const DISCONNECT_MS = 10_000;
 const MAX_SEEN_COMMANDS = 512;
 const MAX_RETIRED_OWNERS = 64;
-
-function randomId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-}
 
 /**
  * One owner publishes the authoritative board; peers display snapshots and

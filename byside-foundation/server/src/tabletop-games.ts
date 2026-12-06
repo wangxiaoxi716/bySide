@@ -27,6 +27,34 @@ type Command =
   | { action: 'operate'; input: Position & { action: GameOperation } }
   | { action: 'status'; input: Record<string, never> };
 
+export type TextGameCommand =
+  | Extract<Command, { action: 'start' }>
+  | { action: 'place'; input: { row: number; column: number } }
+  | { action: 'operate'; input: { action: GameOperation } };
+
+const gameNames = { 五子棋: 'chess', 井字棋: 'tic-tac-toe', 大富翁: 'monopoly' } as const;
+const textOperations = new Map<string, GameOperation>([
+  ['退出桌游', 'end'], ['结束游戏', 'end'], ['结束这局', 'end'],
+  ['掷骰子', 'roll'], ['扔骰子', 'roll'], ['悔棋', 'undo'],
+  ['购买地块', 'buy'], ['跳过购买', 'skip'], ['重新开局', 'restart'],
+]);
+
+export function textGameCommand(value: string): TextGameCommand | null {
+  const text = value.normalize('NFKC').replace(/[\s,，。!！?？、:：]/g, '')
+    .replace(/^(?:hello|hi|嗨|你好)?芽团(?:你好)?/i, '');
+  const start = /^(?:我想要?|我要|我想和你|我们|咱们|请|帮我|陪我|和我|跟我|一起)?(?:一起)?(?:开始|打开|玩|下|来)?(?:一盘|一局)?(五子棋|井字棋|大富翁)(?:吧|呀|好吗)?$/.exec(text);
+  if (start) return { action: 'start', input: { game: gameNames[start[1] as keyof typeof gameNames] } };
+  const position = text.replace(/^(?:我下在|下在|放在|落子)/, '');
+  const location = /^第?([1-9]|1[0-5])行第?([1-9]|1[0-5])列$/.exec(position);
+  if (location) return { action: 'place', input: { row: Number(location[1]), column: Number(location[2]) } };
+  const coordinate = /^([A-O])([1-9]|1[0-5])$/i.exec(position);
+  if (coordinate) return {
+    action: 'place', input: { row: Number(coordinate[2]), column: coordinate[1].toUpperCase().charCodeAt(0) - 64 },
+  };
+  const action = textOperations.get(text);
+  return action ? { action: 'operate', input: { action } } : null;
+}
+
 type ToolResult = { ok: boolean; message?: string } & Record<string, unknown>;
 // The shared controller has no browser dependencies. Node 22 loads the same ES module as the UI.
 const { createVoiceGameController } = require('../../original-ui/voice-games.js') as {
@@ -96,6 +124,18 @@ function toView(record: { gameId: string; revision: number; view: string | null 
 
 export async function readGameView(db: PrismaClient, sessionId: string): Promise<GameView | null> {
   return toView(await db.gameSession.findUnique({ where: { sessionId: sessionKey(sessionId) } }));
+}
+
+export async function runTextGameAction(db: PrismaClient, command: TextGameCommand, requestId: string) {
+  const sessionId = 'default';
+  // A retry may arrive after the game action succeeded and advanced the board revision.
+  const recorded = await db.gameCommand.findUnique({ where: { sessionId_requestId: { sessionId, requestId } } });
+  if (recorded) return { ...(JSON.parse(recorded.result) as GameActionResult), changed: false };
+  if (command.action === 'start') return runGameAction(db, command.action, { requestId, sessionId, input: command.input });
+  const view = await readGameView(db, sessionId);
+  if (!view) return { ok: false, message: '请先选一局五子棋、井字棋或大富翁。', changed: false, revision: 0, view: null };
+  const input = { ...command.input, gameId: view.gameId, expectedRevision: view.revision };
+  return runGameAction(db, command.action, { requestId, sessionId, input });
 }
 
 function operate(command: Command, old: GameView | null, revision: number): GameActionResult {

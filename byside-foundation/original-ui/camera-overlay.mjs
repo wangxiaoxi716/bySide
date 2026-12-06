@@ -10,7 +10,7 @@ const $=selector=>document.querySelector(selector);
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 function read(key){try{return JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}}
 function save(key,value){try{localStorage.setItem(key,JSON.stringify(value));}catch{}}
-function loadCv(){
+export function loadCv(){
   return new Promise((resolve,reject)=>{
     let timer;const finish=()=>{clearTimeout(timer);resolve();};
     const initialized=()=>{if(window.cv?.Mat){finish();return;}if(window.cv)window.cv.onRuntimeInitialized=finish;else reject(new Error('视觉组件未加载。'));};

@@ -242,10 +242,17 @@ export function createFollowerMotion(root, onDraw=()=>{}) {
   };
 }
 
-export function mountMarkerFollow({root,video,controls,loadCv,device,output,localPreview=()=>true,physical}) {
+export function mountMarkerFollow({root,video,controls,loadCv,device,output,localPreview=()=>true,physical,
+  getFrame=()=>video?.readyState>=2 && video.videoWidth ? {source:video,width:video.videoWidth,height:video.videoHeight,sequence:video.currentTime} : null,
+  motion=createFollowerMotion(root),onStatus=()=>{},hideWhenMissing=true}) {
   const canvas=document.createElement('canvas'), context=canvas.getContext('2d',{willReadFrequently:true});
   const button=document.createElement('button'), status=document.createElement('span'), dot=document.createElement('div');
   button.type='button';button.textContent='校准角色跟随';status.setAttribute('role','status');
+  function notice(message) {
+    if (status.textContent === message) return;
+    status.textContent = message;
+    onStatus(message);
+  }
   dot.className='marker-calibration';dot.hidden=true;document.body.append(dot);
   const mode=document.createElement('select');
   mode.setAttribute('aria-label','角色跟随目标');
@@ -275,8 +282,9 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
       placement.reset({armed:game.game.moves.length===0});
     }
     physicalKind=game.kind;physicalMoveCount=game.game.moves.length;
-    if(video.currentTime===lastPhysicalFrame)return;
-    lastPhysicalFrame=video.currentTime;
+    const currentFrame=getFrame();
+    if(!currentFrame||currentFrame.sequence===lastPhysicalFrame)return;
+    lastPhysicalFrame=currentFrame.sequence;
     const [width,height]=screenGeometry();
     try{
       const image=sample(800);
@@ -304,13 +312,12 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
   let frame=0, generation=0, enabled=false, calibrating=false, loading=false, lastScan=0, lastSeen=0, position, pendingStone, previousStone;
   let calibration;
   let lastVideoTime=-1;
-  const motion=createFollowerMotion(root);
   try { calibration=JSON.parse(localStorage.getItem(STORAGE)); } catch {}
   const screenGeometry=()=>output?.geometry()||[innerWidth,innerHeight,devicePixelRatio,screenX,screenY,Boolean(document.fullscreenElement)];
-  const geometry=()=>[device(),video.videoWidth,video.videoHeight,...screenGeometry()];
+  const geometry=()=>{const frame=getFrame();return [device(),frame?.width||0,frame?.height||0,...screenGeometry()];};
   const character=()=>root.querySelector('.projection-character');
   const showPosition=(point,stoneMode)=>{motion.update(localPreview()?point:undefined,stoneMode);output?.send({type:'follow',point,stoneMode});};
-  const setVisible=()=>showPosition(null,mode.value==='stone');
+  const setVisible=()=>showPosition(hideWhenMissing?null:undefined,mode.value==='stone');
   const reset=()=>{showPosition(undefined,false);position=undefined;pendingStone=undefined;previousStone=undefined;lastSeen=0;lastVideoTime=-1;};
   const setDot=(calibrating, target)=>{
     if(output?.geometry())output.send({type:'calibration',calibrating,target});
@@ -322,10 +329,11 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
   const targetLabel=()=>mode.value==='stone'?'白棋子':mode.value==='blue-tag'?'蓝白小标签':'标志物';
   const applicable=()=>calibration&&JSON.stringify(geometry())===JSON.stringify(calibration.geometry);
   function sample(maxWidth=640){
-    if(video.readyState<2||!video.videoWidth||!device())throw new Error('摄像头未就绪');
-    const width=Math.min(maxWidth,video.videoWidth), height=Math.round(width*video.videoHeight/video.videoWidth);
+    const frame=getFrame();
+    if(!frame||!device())throw new Error('摄像头未就绪');
+    const width=Math.min(maxWidth,frame.width), height=Math.round(width*frame.height/frame.width);
     if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
-    context.drawImage(video,0,0,width,height);
+    context.drawImage(frame.source,0,0,width,height);
     return context.getImageData(0,0,width,height);
   }
   function scan(now){
@@ -334,7 +342,7 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
     frame=requestAnimationFrame(scan);
     if(now-lastScan<(mode.value==='marker'?75:mode.value==='blue-tag'?45:30))return;
     lastScan=now;
-    if(!applicable()){reset();resetPlacement();status.textContent='请按当前投影窗口尺寸校准';cancelAnimationFrame(frame);frame=0;return;}
+    if(!applicable()){reset();resetPlacement();notice('请按当前投影窗口尺寸校准');cancelAnimationFrame(frame);frame=0;return;}
     if(root.querySelector('.projection-scene')?.hidden){scanPhysical(now);return;}
     if(physicalKind)resetPlacement();
     if(physicalStatus.textContent)physicalStatus.textContent='';
@@ -342,8 +350,9 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
     if(!actor||root.querySelector('.projection-scene')?.hidden||(!output?.geometry()&&actor.closest('[hidden]')))return;
     let point, stone;
     const stoneMode=mode.value!=='marker', hold=stoneMode?1200:500;
-    if(stoneMode&&video.currentTime===lastVideoTime&&now-lastSeen<hold)return;
-    lastVideoTime=video.currentTime;
+    const currentFrame=getFrame();
+    if(!currentFrame||currentFrame.sequence===lastVideoTime&&now-lastSeen<hold)return;
+    lastVideoTime=currentFrame.sequence;
     const [width,height]=screenGeometry();
     try {
       const image=sample(mode.value==='stone'?640:1280);
@@ -364,7 +373,7 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
     if(!point||point.x<0||point.y<0||point.x>1||point.y>1){
       if(!lastSeen||now-lastSeen>hold){setVisible();position=undefined;previousStone=undefined;}
       pendingStone=undefined;
-      status.textContent=position&&stoneMode?'短暂漏检，保持位置':`等待唯一的${targetLabel()}`;
+      notice(position&&stoneMode?'短暂漏检，保持位置':`等待唯一的${targetLabel()}`);
       return;
     }
     const next={x:point.x*width,y:point.y*height};
@@ -385,23 +394,23 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
       const blend=stoneMode?(distance<2?0:1):.45;
       position={x:position.x+(next.x-position.x)*blend,y:position.y+(next.y-position.y)*blend};
     }
-    showPosition({x:position.x/width,y:position.y/height},stoneMode);status.textContent='角色跟随中';
+    showPosition({x:position.x/width,y:position.y/height},stoneMode);notice('角色跟随中');
   }
   async function resume(){
     enabled=true;
-    if(!applicable()){status.textContent='跟随需按当前全屏尺寸校准';return;}
+    if(!applicable()){notice('跟随需按当前全屏尺寸校准');return;}
     if(frame||calibrating||loading)return;
     loading=true;
     try{await loadCv();if(enabled&&!frame&&!calibrating)frame=requestAnimationFrame(scan);}
-    catch{status.textContent='追踪组件未加载';}
+    catch{notice('追踪组件未加载');}
     finally{loading=false;}
   }
-  function stop(){enabled=false;generation++;cancelAnimationFrame(frame);frame=0;setDot(false);status.textContent='';physicalStatus.textContent='';resetPlacement();reset();}
+  function stop(){enabled=false;generation++;cancelAnimationFrame(frame);frame=0;setDot(false);notice('');physicalStatus.textContent='';resetPlacement();reset();}
   document.addEventListener('fullscreenchange',()=>{if(enabled)void resume();});
   const settle=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
-  button.onclick=async()=>{
+  async function calibrate(){
     if(calibrating)return;
-    if(!enabled){status.textContent='请先连接摄像头';return;}
+    if(!enabled){notice('请先连接摄像头');return;}
     calibrating=true;button.disabled=true;
     resetPlacement();
     const token=++generation, initial=geometry();
@@ -413,7 +422,7 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
       setDot(true);
       const points=[];
       for(const target of TARGETS){
-        status.textContent=`正在校准 ${points.length+1}/4，请勿移动桌面物品`;
+        notice(`正在校准 ${points.length+1}/4，请勿移动桌面物品`);
         setDot(true);await settle(650);check();const before=sample();
         setDot(true,target);
         let point;
@@ -428,9 +437,15 @@ export function mountMarkerFollow({root,video,controls,loadCv,device,output,loca
       const matrix=planeTransform(points,TARGETS);
       calibration={geometry:initial,matrix};
       try{localStorage.setItem(STORAGE,JSON.stringify(calibration));}catch{}
-      reset();status.textContent=`校准完成，请放入${targetLabel()}`;
-    }catch(error){if(token===generation)status.textContent=error.message;}
+      reset();notice(`校准完成，请放入${targetLabel()}`);
+    }catch(error){if(token===generation)notice(error.message);}
     finally{setDot(false);button.disabled=false;calibrating=false;if(enabled&&applicable())void resume();}
-  };
-  return {resume,stop};
+  }
+  button.onclick=calibrate;
+  function setMode(value) {
+    if (mode.value === value || ![...mode.options].some(option => option.value === value)) return;
+    mode.value=value;
+    mode.onchange();
+  }
+  return {resume,stop,calibrate,setMode,isCalibrated:()=>Boolean(applicable())};
 }

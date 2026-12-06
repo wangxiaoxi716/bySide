@@ -1,4 +1,5 @@
 import { projectionUrl } from './camera-start.mjs';
+import { randomId as uid } from './random-id.mjs';
 import {mountLiveUI} from './live-ui.js';
 import {discoverLocalAI} from './live.js';
 import {createRealtimeVoiceSession} from './realtime-voice.js';
@@ -62,7 +63,6 @@ function stopTtsTest() {
 let view = location.hash.slice(1) || 'home', pending = false, listening = false, stopListening = null, picture = null,
     pictureSource = '手动确认', toastTimer, requestAbort, analysisAbort, requestEpoch = 0, modalEpoch = 0;
 const moodNames = {happy: '开心', curious: '好奇', sleepy: '休息', eating: '用餐', listening: '倾听'};
-const uid = () => crypto.randomUUID?.() || String(Date.now());
 const date = (at) => new Intl.DateTimeFormat('zh-CN', {month: 'long', day: 'numeric'}).format(at);
 const btn = (action, label, cls = 'secondary', ico = '', attrs = '') => `<button type="button" class="btn ${cls}" data-action="${action}" ${attrs}>${ico ? icon(ico) : ''}${label}</button>`;
 
@@ -273,7 +273,7 @@ async function talk(text) {
     pauseDemo();
     pending = true;
     const epoch = ++requestEpoch;
-    const requestId = crypto.randomUUID();
+    const requestId = uid();
     requestAbort = new AbortController();
     const signal = requestAbort.signal;
     signal.addEventListener('abort', () => fetch(`/api/v1/chat/${requestId}/cancel`, { method: 'POST' }).catch(() => {}), { once: true });

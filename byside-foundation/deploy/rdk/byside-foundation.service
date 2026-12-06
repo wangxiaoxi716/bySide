@@ -1,0 +1,20 @@
+[Unit]
+Description=BySide foundation
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=byside
+Group=byside
+SupplementaryGroups=video
+WorkingDirectory=/opt/byside/bySide/byside-foundation
+Environment=PATH=/opt/byside/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOST=127.0.0.1
+Environment=PORT=4173
+EnvironmentFile=-/etc/byside/foundation.env
+ExecStart=/usr/bin/env node server/dist/main.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

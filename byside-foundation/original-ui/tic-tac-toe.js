@@ -1,10 +1,10 @@
 import { createGame, playMove, undoRound, chooseMove } from './tic-tac-toe-core.js';
+import { randomId as id } from './random-id.mjs';
 import { createChessSession } from './chess-session.js';
 import { characterArt, icon, esc } from './stage.js';
 import { installGameProjectionLink } from './game-ar-control.js';
 
 const $ = selector => document.querySelector(selector);
-const id = () => crypto.randomUUID();
 const roomId = `ttt-${id()}`;
 const petBase = { character: 'yatuan', growthStage: 0, flowerCount: 1, flowerStyle: 'cream', mood: 'happy', motion: 'idle' };
 const coordinate = index => `第 ${Math.floor(index / 3) + 1} 行第 ${index % 3 + 1} 列`;

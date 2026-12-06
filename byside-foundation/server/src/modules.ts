@@ -10,8 +10,9 @@ import type { Request, Response } from 'express';
 import { ChatRequest, ChatResponse, MemoryRequest, MemoryRecord, RespondRequest, SnapshotResponse, SpeechRequest, SpeechResponse, VisionRequest, VisionResponse, GrowthRequest, GrowthResponse, PresentationSnapshot, CompanionPatch, CompanionRecord, CharacterImageRequest, DeviceRequest, DeviceRecord, LeaseRequest, LeaseResponse, ProjectionResponse, HealthResponse } from './api-contract';
 import { bailianHost, realtimeConfigured, realtimeProvider } from './realtime';
 import { generateCharacter } from './image-generation';
-import { readGameView, runGameAction } from './tabletop-games';
+import { readGameView, runGameAction, runTextGameAction, textGameCommand } from './tabletop-games';
 import { runDeskObservation } from './desk-observation';
+import { DeskDeviceModule } from './desk-device';
 import { builtInActions, matchesActionSchema, validContracts, validateActionRequest, type ActionContract } from './action-contract';
 
 type Data = Record<string, any>;
@@ -286,7 +287,15 @@ class CompanionController {
       const state = await this.db.state(); const memories = await this.db.memory.findMany({ orderBy: { createdAt: 'desc' }, take: 12 });
       const previous = await this.db.message.findMany({ where: { sessionId: 'default', id: { not: userId } }, orderBy: { createdAt: 'desc' }, take: 20 });
       if (!priorUser) { const user = await this.db.message.create({ data: { id: userId, role: 'user', text: value } }); await this.db.emit('message.created', user); }
-      const reply = await this.model.chat([{ role: 'system', content: `你是温暖的桌边AI伙伴。简洁自然地回应，不假装看到未提供的图像。风格：${state.personality}。用户记忆：${memories.map(m => m.text).join('；')}` }, ...previous.reverse().map(m => ({ role: m.role, content: m.text })), { role: 'user', content: value }], abort.signal);
+      const gameCommand = textGameCommand(value);
+      let reply: string;
+      if (gameCommand) {
+        const result = await runTextGameAction(this.db, gameCommand, `chat:${requestKey}`);
+        if (result.changed) await this.db.emit('game.updated', { sessionId: 'default', revision: result.revision, game: result.view });
+        reply = result.message || '棋局已更新。';
+      } else {
+        reply = await this.model.chat([{ role: 'system', content: `你是芽团，一位温暖的桌边 AI 伙伴。简洁自然地回应，不假装看到未提供的图像。风格：${state.personality}。用户记忆：${memories.map(m => m.text).join('；')}` }, ...previous.reverse().map(m => ({ role: m.role, content: m.text })), { role: 'user', content: value }], abort.signal);
+      }
       if (abort.signal.aborted) throw new Error('请求已取消');
       const { assistant, next } = await this.db.$transaction(async tx => {
         const current = await tx.companion.findUniqueOrThrow({ where: { id: 'default' } });
@@ -500,5 +509,5 @@ class ExtensionsController {
   }
 }
 
-@Module({ providers: [Store, ModelService], controllers: [CompanionController, DeviceController, ExtensionsController] })
+@Module({ imports: [DeskDeviceModule], providers: [Store, ModelService], controllers: [CompanionController, DeviceController, ExtensionsController] })
 export class AppModule {}

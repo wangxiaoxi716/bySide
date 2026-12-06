@@ -75,3 +75,26 @@ test('only the control renderer exposes playable empty cells', () => {
   const occupied = { ...game, game: { ...game.game, board: [1, ...game.game.board.slice(1)] } };
   assert.doesNotMatch(renderGameProjection(projectionGame(occupied), { interactive: true }), /data-projection-cell="0"/);
 });
+
+test('the HTTP LAN control can send game actions without crypto.randomUUID', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: { getRandomValues } });
+  t.after(() => Object.defineProperty(globalThis, 'crypto', descriptor));
+
+  const requests = [];
+  const client = connectProjectionSession('default', () => {}, {
+    fetcher(_path, options) {
+      if (options.method === 'POST') requests.push(JSON.parse(options.body));
+      return Response.json(options.method === 'POST' ? { ok: true } : presentation(8));
+    },
+    EventStream: TestStream,
+  });
+  t.after(() => client.close());
+
+  await client.action('start', { game: 'tic-tac-toe' });
+  await client.action('operate', { action: 'end' });
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(({ requestId }) => /^[a-f0-9-]{32,36}$/.test(requestId)));
+  assert.notEqual(requests[0].requestId, requests[1].requestId);
+});
