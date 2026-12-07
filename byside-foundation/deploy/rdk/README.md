@@ -20,6 +20,10 @@ sudo -u byside env PATH="/opt/byside/node/bin:$PATH" npm run build
 
 模板从 `/opt/byside/bySide/byside-foundation` 启动。如果复用已有安装，按实际目录调整两个服务模板的 `WorkingDirectory`。在 RDK 本机安装依赖和初始化数据库，让 Prisma 使用板端架构的引擎。
 
+### 升级已安装的 RDK
+
+先备份该设备正在使用的 SQLite 数据库。用默认路径 `server/prisma/byside.db` 时，在新版目录按上面的命令执行 `npm run db:setup`，再启动新版服务。若服务设置了 `BYSIDE_DATABASE_URL`，请用指向同一数据库的临时 Prisma schema 执行 `prisma db push --schema <临时 schema 路径>`。新版服务启动时会读取新增的联机房间和棋盘标定表。
+
 ## 配置摄像头和百炼
 
 用 `ls -l /dev/v4l/by-id/` 查看摄像头，选择实际可采集视频的设备路径。创建配置目录后，通过 `sudoedit /etc/byside/foundation.env` 填入设备路径和各自工作空间的百炼配置，再运行 `sudo chmod 600 /etc/byside/foundation.env`。
