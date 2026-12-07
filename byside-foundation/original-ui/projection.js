@@ -125,7 +125,8 @@ function mountOutput() {
     if(active)calibrationTimer=setTimeout(()=>setCalibration(false),2500);
   }
   const motion=createFollowerMotion(root,report);
-  const redraw=()=>{ render(visibleCompanion()); motion.redraw(); };
+  let lanBoard;
+  const redraw=()=>{ render(visibleCompanion()); motion.redraw(); lanBoard?.draw(); };
   function renderView() {
     const view = legacyGame || projectionGame(snapshot?.game);
     const key = JSON.stringify(view);
@@ -168,6 +169,12 @@ function mountOutput() {
         setCalibration, physical: { game: () => snapshot?.game, play: (row, column, image) =>
           playPhysicalMove(() => snapshot?.game, command => presentation.action(command.name, command.input), row, column, image) },
       });
+    });
+  }
+  if (sessionId === 'default' && !controller) {
+    const physical = !preview && window.top === window && ['127.0.0.1', 'localhost'].includes(location.hostname);
+    if (physical || preview) void import('./lan-ttt-projection.mjs').then(({ mountLanTicTacToeProjection }) => {
+      if (!closed) lanBoard = mountLanTicTacToeProjection({ geometry: screenGeometry, companion: visibleCompanion, physical });
     });
   }
   if (interactive) host.addEventListener('click', event => {
@@ -215,7 +222,7 @@ function mountOutput() {
   window.addEventListener('pagehide', event => {
     if (event.persisted) return;
     closed = true;
-    closeDevice?.();
+    closeDevice?.(); lanBoard?.close();
     clearInterval(heartbeat); presentation?.close(); localVoice.close(); send({type:'closed'});
   });
   localVoice.subscribe(redraw);

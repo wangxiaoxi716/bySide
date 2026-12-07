@@ -45,6 +45,55 @@
       </section>
     </div>
 
+    <section id="lan-tic-tac-toe" class="card tool room-card" aria-labelledby="room-title">
+      <div class="card-heading">
+        <h2 id="room-title">联机井字棋</h2>
+        <span id="room-connection" class="indicator" role="status"></span>
+      </div>
+      <div class="room-actions">
+        <button type="button" id="room-pair" hidden disabled>一键开始双机对弈</button>
+        <button type="button" id="room-host">创建房间</button>
+        <form id="room-join-form" class="room-join">
+          <input type="text" id="room-peer" aria-label="房主 IPv4 地址" placeholder="房主 RDK 的 IP" maxlength="34" required>
+          <input type="text" id="room-code" aria-label="房间码" placeholder="房间码" maxlength="64" required>
+          <button id="room-join" type="submit">加入房间</button>
+        </form>
+        <button type="button" id="room-restart" hidden>新开一局</button>
+        <button type="button" id="room-leave" hidden>退出房间</button>
+      </div>
+      <label id="room-invite-row" class="room-invite" hidden>房间码<input type="text" id="room-invite" readonly></label>
+      <p id="room-notice" class="notice" role="status"></p>
+      <div class="room-board-controls">
+        <div>
+          <p id="room-feedback" class="room-feedback" aria-live="polite" hidden><strong>芽团</strong><span></span></p>
+          <div class="button-row">
+            <button type="button" id="room-calibrate">标定 180 mm 棋盘</button>
+            <button type="button" id="room-trial">逐格试放黑子</button>
+            <button type="button" id="room-verify" hidden>已核尺并验证格位</button>
+          </div>
+          <p id="room-calibration-notice" class="notice" role="status"></p>
+          <p id="room-scan-notice" class="notice" role="status"></p>
+        </div>
+        <div id="room-cells" class="room-cells" aria-label="调试落子与九格识别数据" hidden></div>
+      </div>
+      <dialog id="room-calibration-dialog">
+        <form id="room-reference-form">
+          <div class="card-heading"><h2>桌面标定板四角</h2><button type="button" id="room-reference-close">取消</button></div>
+          <div class="button-row">
+            <label>标定板 <select id="room-reference-kind"><option value="q12">Q12 内角点（15 mm 格）</option><option value="rectangle">实测矩形</option></select></label>
+            <label>宽 mm <input id="room-reference-width" type="number" value="150" min="40" max="650" step="0.1" readonly required></label>
+            <label>高 mm <input id="room-reference-height" type="number" value="105" min="40" max="650" step="0.1" readonly required></label>
+          </div>
+          <p id="room-reference-hint" class="notice"></p>
+          <canvas id="room-reference-frame" aria-label="按左上、右上、右下、左下选择参考点"></canvas>
+          <div class="button-row">
+            <button type="button" id="room-reference-reset">重新选点</button>
+            <button type="submit" id="room-reference-submit" disabled>开始点阵标定</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+
     <div class="controls">
       <div class="control-stack">
         <section class="card tool" aria-labelledby="game-heading">
@@ -58,7 +107,16 @@
             <button type="button" data-game="monopoly" aria-pressed="false" disabled>大富翁</button>
           </div>
           <div id="game-actions" class="button-row" hidden></div>
+          <div id="game-audio" class="button-row" hidden>
+            <button id="game-audio-test" type="button" hidden>试播棋局语音</button>
+            <span id="game-audio-output" class="notice"></span>
+            <span id="game-audio-notice" class="notice" role="status"></span>
+          </div>
           <p class="notice" id="game-notice" role="status">选择一项开始</p>
+          <div id="idle-intro" class="button-row" hidden>
+            <button id="idle-intro-control" type="button">停止自我介绍</button>
+            <span id="idle-intro-notice" class="notice" role="status"></span>
+          </div>
         </section>
 
         <section class="card tool" aria-labelledby="tracking-heading">
@@ -110,6 +168,6 @@
       </section>
     </div>
   </main>
-  <script type="module" src="desk-console.mjs"></script>
+  <script type="module" src="desk-console.mjs?v=idle-intro-1"></script>
 </body>
 </html>

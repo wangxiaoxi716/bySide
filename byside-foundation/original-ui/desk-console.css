@@ -111,3 +111,28 @@ h2 { font-size: 17px; }
 @media (prefers-reduced-motion: reduce) {
   .switch-track, .switch-track::before { transition: none; }
 }
+
+.room-card { margin-top: 16px; }
+.room-actions, .room-join, .room-invite { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#room-pair { background: var(--accent); color: white; border-color: var(--accent); }
+#room-pair:not(:disabled):hover { background: #334d2a; }
+.room-join input, .room-invite input { width: min(220px, 100%); }
+.room-invite { margin-top: 9px; }
+.room-invite input { width: min(100%, 440px); }
+.room-board-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; margin-top: 13px; }
+.room-feedback { display: flex; gap: 9px; align-items: baseline; width: fit-content; margin: 0 0 10px; padding: 7px 12px; background: #edf2e4; border: 1px solid #d8e2ce; border-radius: 10px; }
+.room-feedback strong { color: var(--accent); flex-shrink: 0; font-size: 13px; }
+.room-cells { display: grid; grid-template-columns: repeat(3, 57px); gap: 5px; padding: 5px; background: #e5eada; border: 1px solid #ced8bf; border-radius: 12px; }
+.room-cells button { min-width: 0; height: 43px; padding: 2px; display: grid; place-content: center; background: #fafbf1; line-height: 1.08; }
+.room-cells button:disabled { opacity: .76; }
+.room-cells button[data-piece="X"] { color: #385e36; background: #e7efd9; }
+.room-cells button[data-piece="O"] { color: #815318; background: #f7edd7; }
+.room-cells button[data-latest="true"], .room-cells button[data-winning="true"], .room-cells button[data-kind="stone"] { opacity: 1; border-color: #6a865b; }
+.room-cells button[data-winning="true"] { box-shadow: inset 0 0 0 1px #6a865b; }
+.room-cells button[data-kind="occluded"] { background: #faedda; }
+.room-cells small { color: var(--muted); font-size: 9px; white-space: nowrap; }
+#room-calibration-dialog { width: min(940px, 94vw); padding: 16px; max-height: 95vh; border: 1px solid var(--line); border-radius: 14px; color: inherit; background: #fcfcf7; }
+#room-calibration-dialog::backdrop { background: #101b14aa; }
+#room-calibration-dialog input[type="number"] { width: 70px; font: inherit; }
+#room-reference-frame { display: block; width: min(100%, 106vh); height: auto; margin: 8px auto; cursor: crosshair; }
+@media (max-width: 560px) { .room-board-controls { grid-template-columns: minmax(0, 1fr); } }

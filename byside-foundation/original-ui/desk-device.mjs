@@ -32,7 +32,7 @@ export function createDeskFrameFeed({ onFrame, onUnavailable, interval = 135 }) 
       const sequence = response.headers.get('X-Frame-Sequence');
       const frame = await response.blob();
       if (signal.aborted || !sequence || sequence === lastFrame) return;
-      await onFrame(frame, sequence, signal);
+      await onFrame(frame, sequence, signal, response.headers.get('X-Camera-Id'));
       if (!signal.aborted) lastFrame = sequence;
     } catch {
       if (!signal.aborted) onUnavailable();

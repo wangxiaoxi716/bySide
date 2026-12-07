@@ -199,6 +199,7 @@ test('real voice bridge handles desktop tools and typed replies while audio cont
   await once(client, 'open'); send({ type: 'session.start', desktopVision: true });
   await until(() => clientEvents.some(event => event.type === 'session.ready'), 'ready');
   assert.equal(upstreamEvents[0].session.tools[0].name, 'observe_desktop');
+  assert.match(upstreamEvents[0].session.instructions, /香蕉.*橘子/);
   send({ type: 'vision.frame', frameId: 'bad', image: 'invalid' });
   await until(() => clientEvents.some(event => event.type === 'vision.error'), 'invalid image error');
   send({ type: 'vision.frame', frameId: 'background', image });
@@ -230,6 +231,17 @@ test('real voice bridge handles desktop tools and typed replies while audio cont
   assert.ok(clientEvents.some(event => event.type === 'vision.error' && /视觉模型/.test(event.message)));
   failVision = false;
   send({ type: 'vision.pause' });
+  const capturesBeforeMeal = clientEvents.filter(event => event.type === 'vision.capture').length;
+  const analysesBeforeMeal = analyses;
+  const mealQuestion = '芽团，我准备吃饭啦，帮我看看今天这顿怎么样？';
+  send({ type: 'input.text', text: mealQuestion });
+  await until(() => stored.some(message => message.role === 'assistant' && /香蕉.*橘子/.test(message.text)), 'meal script saved');
+  const mealReply = stored.find(message => message.role === 'assistant' && /香蕉.*橘子/.test(message.text)).text;
+  await until(() => upstreamEvents.some(event => event.type === 'speech_text_buffer.commit' && event.text === mealReply), 'meal script spoken');
+  assert.equal(stored.filter(message => message.text === mealQuestion).length, 1);
+  assert.equal(stored.filter(message => message.text === mealReply).length, 1);
+  assert.equal(clientEvents.filter(event => event.type === 'vision.capture').length, capturesBeforeMeal);
+  assert.equal(analyses, analysesBeforeMeal);
   providerSend({ type: 'response.function_call_arguments.done', items: [{ call_id: 'paused-call', name: 'observe_desktop', arguments: '{}' }] });
   await until(() => upstreamEvents.some(event => event.items?.[0]?.call_id === 'paused-call'), 'unavailable tool result');
   assert.equal(JSON.parse(upstreamEvents.find(event => event.items?.[0]?.call_id === 'paused-call').items[0].content[0].text).available, false);

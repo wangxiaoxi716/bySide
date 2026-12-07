@@ -76,4 +76,6 @@ firefox --no-remote --profile "$HOME/.local/share/byside-projector" --kiosk 'htt
 1. 打开 `/api/v1/health` 核实板端语音供应商。使用百炼时确认板端时间、DNS 和到业务空间域名的 HTTPS 连通。
 2. 在调试台输入「我想玩五子棋」和 `H8`，确认棋盘与 HDMI 一起更新。用「退出桌游」回到陪伴画面。
 3. 选择「本机播报 → 百炼原声」，输入一句普通问候，确认控制电脑发出声音且页面显示播放完成。切换「系统语音」可以检查电脑自身的语音输出。
-4. 如摄像头或代理未启动，使用 `journalctl -u byside-foundation.service -u byside-lan-debug.service -n 50` 查看板端进程日志。
+4. 双机井字棋可在调试台创建和加入房间。若要使用「一键开始双机对弈」，在发起端的基座配置里填写 `BYSIDE_TTT_PEER=http://192.168.10.51:4173`，地址换成另一台 RDK 的调试入口。两端各自完成棋盘标定并核尺后，再用实体棋子测试。
+5. 在基座配置里设置 `BYSIDE_GAME_AUDIO_OUTPUT=browser` 后，可在调试台试播百炼棋局语音。点「退出桌游」或「退出房间」回到陪伴画面后，自我介绍由调试台电脑播放，播完每隔 30 秒继续。开新局或点击「停止自我介绍」会结束循环。
+6. 如摄像头或代理未启动，使用 `journalctl -u byside-foundation.service -u byside-lan-debug.service -n 50` 查看板端进程日志。

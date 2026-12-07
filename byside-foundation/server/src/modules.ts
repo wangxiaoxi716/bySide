@@ -12,7 +12,13 @@ import { bailianHost, realtimeConfigured, realtimeProvider } from './realtime';
 import { generateCharacter } from './image-generation';
 import { readGameView, runGameAction, runTextGameAction, textGameCommand } from './tabletop-games';
 import { runDeskObservation } from './desk-observation';
+import { mealDemoReply } from './meal-demo';
 import { DeskDeviceModule } from './desk-device';
+import { LanTicTacToeAuthority } from './lan-ttt-room';
+import { LanTicTacToeSession } from './lan-ttt-session';
+import { LanTicTacToeCalibration } from './lan-ttt-calibration';
+import { LanTicTacToeController } from './lan-ttt-controller';
+import { GameAudio, GameAudioController } from './game-audio';
 import { builtInActions, matchesActionSchema, validContracts, validateActionRequest, type ActionContract } from './action-contract';
 
 type Data = Record<string, any>;
@@ -288,11 +294,14 @@ class CompanionController {
       const previous = await this.db.message.findMany({ where: { sessionId: 'default', id: { not: userId } }, orderBy: { createdAt: 'desc' }, take: 20 });
       if (!priorUser) { const user = await this.db.message.create({ data: { id: userId, role: 'user', text: value } }); await this.db.emit('message.created', user); }
       const gameCommand = textGameCommand(value);
+      const mealReply = mealDemoReply(value);
       let reply: string;
       if (gameCommand) {
         const result = await runTextGameAction(this.db, gameCommand, `chat:${requestKey}`);
         if (result.changed) await this.db.emit('game.updated', { sessionId: 'default', revision: result.revision, game: result.view });
         reply = result.message || '棋局已更新。';
+      } else if (mealReply) {
+        reply = mealReply;
       } else {
         reply = await this.model.chat([{ role: 'system', content: `你是芽团，一位温暖的桌边 AI 伙伴。简洁自然地回应，不假装看到未提供的图像。风格：${state.personality}。用户记忆：${memories.map(m => m.text).join('；')}` }, ...previous.reverse().map(m => ({ role: m.role, content: m.text })), { role: 'user', content: value }], abort.signal);
       }
@@ -509,5 +518,17 @@ class ExtensionsController {
   }
 }
 
-@Module({ imports: [DeskDeviceModule], providers: [Store, ModelService], controllers: [CompanionController, DeviceController, ExtensionsController] })
+@Module({
+  imports: [DeskDeviceModule],
+  providers: [
+    Store, ModelService,
+    { provide: GameAudio, inject: [Store, LanTicTacToeSession], useFactory: (db: Store, room: LanTicTacToeSession) =>
+      new GameAudio(() => room.state(), () => readGameView(db, 'default')) },
+    { provide: LanTicTacToeAuthority, inject: [Store], useFactory: (db: Store) => new LanTicTacToeAuthority(db) },
+    { provide: LanTicTacToeSession, inject: [Store, LanTicTacToeAuthority],
+      useFactory: (db: Store, authority: LanTicTacToeAuthority) => new LanTicTacToeSession(db, authority) },
+    { provide: LanTicTacToeCalibration, inject: [Store], useFactory: (db: Store) => new LanTicTacToeCalibration(db) },
+  ],
+  controllers: [CompanionController, DeviceController, ExtensionsController, LanTicTacToeController, GameAudioController],
+})
 export class AppModule {}

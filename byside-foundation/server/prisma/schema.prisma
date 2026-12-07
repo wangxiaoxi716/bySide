@@ -84,3 +84,38 @@ model GameCommand {
 
   @@id([sessionId, requestId])
 }
+
+model LanTicTacToeRoom {
+  id         String               @id
+  inviteHash String
+  hostHash   String
+  guestHash  String?
+  state      String
+  receipts   LanTicTacToeReceipt[]
+}
+
+model LanTicTacToeReceipt {
+  roomId      String
+  requestId   String
+  fingerprint String
+  result      String
+  room        LanTicTacToeRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, requestId])
+}
+
+model LanTicTacToeLocal {
+  id       String  @id @default("default")
+  roomId   String
+  seat     Int
+  peer     String?
+  key      String
+  invite   String?
+  snapshot String?
+  pending  String?
+}
+
+model LanTicTacToeCalibration {
+  id      String @id @default("default")
+  profile String
+}

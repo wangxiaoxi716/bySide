@@ -1,9 +1,12 @@
+import { mountLanTicTacToeConsole } from './lan-ttt-console.mjs?v=idle-intro-1';
 import { createDeskFrameFeed, deskDeviceRequest, subscribeDeskDevice } from './desk-device.mjs';
 import { connectProjectionSession, gameCommand } from './projection-session.mjs';
 import { randomId } from './random-id.mjs';
-import { createReplyPlayback } from './desk-reply-playback.mjs';
+import { createGameAnnouncements, createReplyPlayback } from './desk-reply-playback.mjs';
 import { playSpeech } from './speech-playback.mjs';
 import { playRealtimeReply } from './realtime-reply.mjs';
+import { createDeskGameAudio } from './desk-game-audio.mjs';
+import { createIdleIntroAudio, createIdleIntroLoop } from './idle-intro.mjs';
 
 const byId = id => document.getElementById(id);
 const camera = byId('camera-preview');
@@ -21,10 +24,15 @@ const chatSend = byId('chat-send');
 const audioMode = byId('chat-audio-mode');
 const audioTest = byId('chat-audio-test');
 const audioStop = byId('chat-audio-stop');
-let cameraUrl, paused = false, device, devicePending = false;
-let session, connected = false, gamePending = false, gameControlsKey = '';
+const gameAudio = byId('game-audio');
+const gameAudioTest = byId('game-audio-test');
+const gameAudioOutput = byId('game-audio-output');
+let cameraUrl, lastCameraFrame = 0, paused = false, device, devicePending = false;
+let session, connected = false, gamePending = false, lanRoomOpen = false, gameControlsKey = '';
+let lanState, introPhase = 'off', localReplyActive = false;
 let chatPending = false, draftRequest, chatRequest = 0, lastMessageKey = '';
 let serverSynthesis = false, audioModeChosen = false, realtimePlayback;
+const gameVoice = createDeskGameAudio();
 
 function syncPreview(update) {
   preview.contentWindow?.postMessage({ deskConsole: 'sync', ...update }, location.origin);
@@ -36,15 +44,65 @@ function status(id, message, error = false) {
   element.dataset.error = String(error);
 }
 
+const introAudio = createIdleIntroAudio(new URL('./assets/audio/yatuan-idle-intro.mp3', import.meta.url));
+const introControl = byId('idle-intro-control');
+const intro = createIdleIntroLoop(introAudio.play, phase => {
+  introPhase = phase;
+  byId('idle-intro').hidden = phase === 'off';
+  introControl.textContent = phase === 'error' ? '重试自我介绍' : '停止自我介绍';
+  const labels = {
+    loading: '正在准备自我介绍…',
+    playing: '芽团正在自我介绍 · 由此电脑播放',
+    waiting: '自我介绍会在 30 秒后继续',
+    paused: '自我介绍已暂缓',
+    error: '自我介绍播放失败，请点击重试',
+  };
+  status('idle-intro-notice', labels[phase] || '', phase === 'error');
+});
+
+function updateIntro() {
+  const playingGame = Boolean(session?.game || lanRoomOpen);
+  if (playingGame) intro.stop();
+  const voice = session?.voice?.motion;
+  const serverSpeaking = session?.companion?.motion === 'speaking';
+  const calibrating = device?.settings?.calibration || device?.output?.calibrationActive
+    || lanState?.board?.job || lanState?.board?.trial;
+  intro.setAvailable(Boolean(session && connected && lanState && !playingGame && !gamePending
+    && !chatPending && !localReplyActive && !serverSpeaking && (!voice || voice === 'idle') && !calibrating));
+}
+
+function startIntroAfterExit() {
+  if (!introControl || session?.game || lanRoomOpen) return;
+  playback.stopAnnouncement();
+  updateIntro();
+  intro.start();
+}
+
+introControl?.addEventListener('click', () => {
+  if (introPhase !== 'error') { intro.stop(); return; }
+  introAudio.unlock();
+  startIntroAfterExit();
+});
+
 const playback = createReplyPlayback({
   async play(text, options) {
-    const result = await playSpeech(text, { ...options, serverSynthesis });
-    if (serverSynthesis && result.status === 'error' && !options.signal.aborted) {
+    if (options.gameAudioRequest) return gameVoice.play(options.gameAudioRequest, options);
+    const useServer = serverSynthesis && !options.localOnly;
+    const result = await playSpeech(text, { ...options, serverSynthesis: useServer });
+    if (useServer && result.status === 'error' && !options.signal.aborted) {
       return playSpeech(text, { ...options, serverSynthesis: false });
     }
     return result;
   },
-  onStatus(phase) {
+  onStatus(phase, game, message) {
+    localReplyActive = phase === 'starting' || phase === 'playing';
+    updateIntro();
+    if (game) {
+      const phases = { starting: '正在生成棋局语音…', playing: '此电脑正在播报棋局', ended: '棋局语音已播完',
+        timeout: '棋局语音播放超时，请点击试播重试', error: message || '棋局语音播放失败，请点击试播重试' };
+      status('game-audio-notice', phases[phase] || '', phase === 'error' || phase === 'timeout');
+      return;
+    }
     const labels = {
       idle: '',
       starting: '正在准备声音…',
@@ -56,6 +114,30 @@ const playback = createReplyPlayback({
     };
     status('chat-audio-notice', labels[phase] || '', ['error', 'timeout', 'unavailable'].includes(phase));
   },
+});
+const announcements = createGameAnnouncements((text, _source, request) => {
+  if (device?.gameAudio === 'browser' && gameVoice.selected() && !chatPending) playback.announce(text, true, request);
+});
+
+async function activateGameVoice() {
+  if (device?.gameAudio !== 'browser') return false;
+  try { await gameVoice.activate(); return true; }
+  catch (error) { status('game-audio-notice', error.message, true); return false; }
+}
+// Activate synchronously within the gesture that starts (or joins) the game.
+// In particular the LAN response and camera events arrive after that gesture.
+document.addEventListener('click', event => {
+  if (event.target.closest('#room-pair, #room-host, #room-join, #room-restart, #game-choices button')) void activateGameVoice();
+}, true);
+byId('room-join-form').addEventListener('submit', event => {
+  if (!event.submitter) void activateGameVoice();
+});
+gameAudioTest.addEventListener('click', async () => {
+  if (chatPending || !await activateGameVoice()) return;
+  playback.announce('试播棋局语音', true, { kind: 'test' });
+});
+window.addEventListener('storage', event => {
+  if (event.key === gameVoice.storageKey && !gameVoice.selected()) playback.stopAnnouncement();
 });
 
 function updateAudioMode() {
@@ -75,21 +157,23 @@ function releasePreview() {
   camera.removeAttribute('src');
   if (cameraUrl) URL.revokeObjectURL(cameraUrl);
   cameraUrl = undefined;
+  lastCameraFrame = 0;
 }
 
 const cameraFeed = createDeskFrameFeed({
   onFrame(blob) {
     const prior = cameraUrl;
     cameraUrl = URL.createObjectURL(blob);
+    lastCameraFrame = performance.now();
     camera.src = cameraUrl;
     camera.hidden = false;
     cameraStatus.hidden = true;
     if (prior) URL.revokeObjectURL(prior);
   },
   onUnavailable() {
-    releasePreview();
+    if (performance.now() - lastCameraFrame > 1500) releasePreview();
     cameraStatus.hidden = false;
-    cameraStatus.textContent = '等待板端摄像头，正在重试';
+    cameraStatus.textContent = cameraUrl ? '摄像头正在重连' : '等待板端摄像头，正在重试';
   },
 });
 
@@ -108,6 +192,9 @@ function renderDevice() {
   const settings = device?.settings;
   const output = device?.output;
   const available = Boolean(device?.camera.configured);
+  gameAudio.hidden = device?.gameAudio !== 'browser' && device?.gameAudio !== 'board';
+  gameAudioTest.hidden = device?.gameAudio !== 'browser';
+  gameAudioOutput.textContent = device?.gameAudio === 'browser' ? '百炼棋局语音 · 此电脑' : '百炼棋局语音 · RDK 扬声器';
   byId('camera-label').textContent = available ? device.camera.label : '';
   byId('output-status').textContent = output?.online ? '板端投影已同步' : '等待投影同步';
   byId('output-status').dataset.online = String(Boolean(output?.online));
@@ -127,6 +214,7 @@ function renderDevice() {
   }
   updateCamera();
   syncPreview({ device });
+  updateIntro();
 }
 
 const stopDevice = subscribeDeskDevice(value => { device = value; renderDevice(); }, () => {
@@ -151,13 +239,14 @@ cameraPause.addEventListener('click', () => { paused = !paused; updateCamera(); 
 document.addEventListener('visibilitychange', updateCamera);
 
 function renderGames() {
+  updateIntro();
   const view = session?.game;
   const game = view?.game;
-  byId('game-exit').disabled = !connected || !view || gamePending;
+  byId('game-exit').disabled = !connected || !view || gamePending || lanRoomOpen;
   for (const button of gameChoices.querySelectorAll('button')) {
     const active = button.dataset.game === view?.kind;
     button.setAttribute('aria-pressed', String(active));
-    button.disabled = !connected || gamePending || active;
+    button.disabled = !connected || gamePending || active || lanRoomOpen;
   }
   let actions = [];
   if (view?.kind === 'monopoly') {
@@ -182,7 +271,7 @@ function renderGames() {
     }));
     gameActions.hidden = !actions.length;
   }
-  for (const button of gameActions.querySelectorAll('button')) button.disabled = !connected || gamePending;
+  for (const button of gameActions.querySelectorAll('button')) button.disabled = !connected || gamePending || lanRoomOpen;
 }
 
 function renderHistory(messages) {
@@ -216,6 +305,7 @@ async function refreshChat() {
 
 let lastCompanionUpdate;
 const presentation = connectProjectionSession('default', snapshot => {
+  announcements.solo(snapshot.game);
   session = snapshot;
   syncPreview({ snapshot });
   renderGames();
@@ -225,6 +315,7 @@ const presentation = connectProjectionSession('default', snapshot => {
   }
 }, {
   onConnection(online) {
+    if (!online) announcements.solo(null);
     if (connected !== online && online) {
       void refreshChat();
       refreshChatMode();
@@ -238,16 +329,19 @@ const presentation = connectProjectionSession('default', snapshot => {
 });
 
 async function operateGame(action, input) {
-  if (gamePending) return;
+  if (gamePending || lanRoomOpen) return;
   const command = gameCommand(action, session?.game, input);
   if (!command.name) { status('game-notice', command.message, true); return; }
   gamePending = true;
   renderGames();
   status('game-notice', '正在更新棋局…');
+  let exited = false;
   try {
     const result = await presentation.action(command.name, command.input);
     status('game-notice', result.message, !result.ok);
+    exited = result.ok && action === 'end';
   } finally { gamePending = false; renderGames(); }
+  if (exited) startIntroAfterExit();
 }
 
 gameChoices.addEventListener('click', event => {
@@ -258,7 +352,10 @@ gameActions.addEventListener('click', event => {
   const action = event.target.closest('[data-game-action]')?.dataset.gameAction;
   if (action) void operateGame(action);
 });
-byId('game-exit').addEventListener('click', () => void operateGame('end'));
+byId('game-exit').addEventListener('click', () => {
+  introAudio.unlock();
+  void operateGame('end');
+});
 window.addEventListener('message', event => {
   if (event.origin !== location.origin || event.source !== preview.contentWindow) return;
   const message = event.data;
@@ -301,6 +398,8 @@ byId('chat-form').addEventListener('submit', async event => {
   if (!text || chatPending || !connected) return;
   if (draftRequest?.text !== text) draftRequest = { text, requestId: randomId() };
   chatPending = true;
+  updateIntro();
+  playback.stopAnnouncement();
   chatSend.disabled = true;
   chatInput.readOnly = true;
   audioMode.disabled = true;
@@ -343,17 +442,33 @@ byId('chat-form').addEventListener('submit', async event => {
     audioStop.hidden = true;
     audioMode.disabled = false;
     chatPending = false;
+    updateIntro();
     chatInput.readOnly = false;
     chatSend.disabled = !connected;
   }
 });
 
+const stopLanRoom = mountLanTicTacToeConsole(byId('lan-tic-tac-toe'), open => {
+  if (open === lanRoomOpen) return;
+  lanRoomOpen = open;
+  status('game-notice', open ? '投影当前显示联机井字棋' : '选择一项开始');
+  renderGames();
+}, state => {
+  lanState = state;
+  announcements.room(state);
+  updateIntro();
+}, { beforeLeave: introAudio.unlock, afterLeave: startIntroAfterExit });
+
 window.addEventListener('pagehide', event => {
+  intro.stop();
+  introAudio.close();
   realtimePlayback?.abort();
   playback.stop();
+  gameVoice.close();
   if (event.persisted) return;
   presentation.close();
   stopDevice();
+  stopLanRoom();
   cameraFeed.stop();
   releasePreview();
 });

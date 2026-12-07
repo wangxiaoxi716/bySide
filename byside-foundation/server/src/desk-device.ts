@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, Injectable, Module, OnModuleDestroy, Patch, Post, Req, Res, ServiceUnavailableException, Sse } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ChildProcess, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { distinctUntilChanged, map, merge, Subject, timer } from 'rxjs';
 
@@ -52,6 +53,7 @@ export function readMjpeg(onFrame: (jpeg: Buffer) => void) {
 class DeskCamera implements OnModuleDestroy {
   private readonly device = process.platform === 'linux' ? process.env.BYSIDE_DESK_CAMERA_DEVICE : undefined;
   readonly configured = Boolean(this.device?.startsWith('/dev/'));
+  readonly cameraId = createHash('sha256').update(this.device || 'unconfigured').digest('hex').slice(0, 16);
   readonly label = process.env.BYSIDE_DESK_CAMERA_LABEL || 'RDK 摄像头';
   private child?: ChildProcess;
   private idle?: NodeJS.Timeout;
@@ -172,7 +174,9 @@ class DeskDeviceController {
   @Get('state')
   @ApiOperation({ summary: '查询板端摄像头和投影跟踪状态' })
   state() {
-    return { camera: { configured: this.camera.configured, label: this.camera.label }, ...this.tracking.snapshot() };
+    const output = process.env.BYSIDE_GAME_AUDIO_OUTPUT;
+    const gameAudio = output === 'browser' || output === 'board' ? output : null;
+    return { camera: { configured: this.camera.configured, label: this.camera.label }, gameAudio, ...this.tracking.snapshot() };
   }
 
   @Sse('events')
@@ -191,7 +195,7 @@ class DeskDeviceController {
     res.set({ 'Cache-Control': 'no-store', 'Cross-Origin-Resource-Policy': 'same-origin' });
     const frame = this.camera.read();
     if (!frame) throw new ServiceUnavailableException(this.camera.configured ? '摄像头正在连接或暂时离线' : '此端未配置板载摄像头');
-    res.type('jpeg').set('X-Frame-Sequence', String(frame.sequence)).send(frame.jpeg);
+    res.type('jpeg').set({ 'X-Frame-Sequence': String(frame.sequence), 'X-Camera-Id': this.camera.cameraId }).send(frame.jpeg);
   }
 
   @Patch('tracking')

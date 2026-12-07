@@ -21,10 +21,16 @@ export function findDarkPieces(cv,{width,height,data}){
   const gray=new cv.Mat(height,width,cv.CV_8UC1), local=new cv.Mat(),mask=new cv.Mat(height,width,cv.CV_8UC1);
   const kernel=cv.Mat.ones(3,3,cv.CV_8U),contours=new cv.MatVector(),hierarchy=new cv.Mat();
   try{
-    for(let i=0;i<gray.data.length;i++)gray.data[i]=(data[i*4]*3+data[i*4+1]*6+data[i*4+2])/10;
+    // Cache the OpenCV pixel views for each pass to avoid a WASM call per pixel.
+    const luminance=gray.data;
+    for(let i=0;i<luminance.length;i++)luminance[i]=(data[i*4]*3+data[i*4+1]*6+data[i*4+2])/10;
     const size=2*Math.round(width*.036)+1;
     cv.blur(gray,local,new cv.Size(size,size));
-    for(let i=0;i<mask.data.length;i++)mask.data[i]=gray.data[i]<145&&local.data[i]-gray.data[i]>=Math.max(15,local.data[i]*.19)?255:0;
+    const grayPixels=gray.data, localPixels=local.data, maskPixels=mask.data;
+    for(let i=0;i<maskPixels.length;i++){
+      const pixel=grayPixels[i], background=localPixels[i];
+      maskPixels[i]=pixel<145&&background-pixel>=Math.max(15,background*.19)?255:0;
+    }
     cv.morphologyEx(mask,mask,cv.MORPH_OPEN,kernel);
     cv.findContours(mask,contours,hierarchy,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
     const pieces=[];

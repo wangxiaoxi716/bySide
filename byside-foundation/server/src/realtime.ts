@@ -3,6 +3,7 @@ import WebSocket, { WebSocketServer, RawData } from 'ws';
 import type { Store } from './modules';
 import { createAudioFrameBudget } from './realtime-audio-rate';
 import { runTextGameAction, textGameCommand } from './tabletop-games';
+import { mealDemoInstructions, mealDemoReply } from './meal-demo';
 import { analyzeDesktop, DesktopVisionSession, desktopTool, desktopInstructions, desktopObservationFailure, validateDesktopImage, DESKTOP_TOOL_NAME, type DesktopChat } from './desktop-vision';
 
 const OPEN = WebSocket.OPEN;
@@ -20,6 +21,7 @@ const bailianEvents: Record<string, string> = {
 };
 const buf = (data: RawData) => Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
 const eventText = (event: any) => [event.text, event.delta, event.transcript, event.result?.text].find(value => typeof value === 'string' && value) || '';
+const omniDeskInstructions = '桌面实物只根据本轮新画面判断。芽团角色、花环、对话气泡、成长条以及系统的五子棋、井字棋、大富翁棋盘、棋子和骰子都是可能出现在画面里的投影，不能当作桌上实物。实体棋子和骰子也可能存在，仅在有清晰实体线索（轮廓、遮挡或立体形态）时确认；光照或重叠导致无法区分时，说明不确定，请用户放到未投影的区域。没有新画面、看不清或摄像头停用时明确说明，不用旧画面推断。';
 
 function toolsFrom(input: unknown): any[] {
   if (input === undefined) return [];
@@ -175,6 +177,8 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
             const history = payload.extension.dialog.dialog_context.slice(-12);
             baseInstructions += `\n最近对话仅供理解上下文：${JSON.stringify(history)}`;
           }
+          if (omniVision) baseInstructions += `\n${omniDeskInstructions}`;
+          baseInstructions += `\n${mealDemoInstructions()}`;
           payload.session.instructions = baseInstructions;
           sessionConfig = payload.session;
           upstream = new WebSocket(url, { headers: bailian ? { Authorization: `Bearer ${key}` } : { 'X-Api-Key': key }, handshakeTimeout: 15000, maxPayload: 1024 * 1024 });
@@ -186,7 +190,7 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
               if (event.type === 'session.created') {
                 sendProvider({ type: 'session.update', session: {
                   modalities: ['text', 'audio'], voice: process.env.BAILIAN_REALTIME_VOICE || 'Tina',
-                  instructions: baseInstructions + (omniVision ? '\n桌面实物只根据本轮新画面判断。芽团角色、花环、对话气泡、成长条以及系统的五子棋、井字棋、大富翁棋盘、棋子和骰子都是可能出现在画面里的投影，不能当作桌上实物。实体棋子和骰子也可能存在，仅在有清晰实体线索（轮廓、遮挡或立体形态）时确认；光照或重叠导致无法区分时，说明不确定，请用户放到未投影的区域。没有新画面、看不清或摄像头停用时明确说明，不用旧画面推断。' : ''),
+                  instructions: baseInstructions,
                   input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
                   turn_detection: textOnly ? null : { type: 'server_vad' },
                   tools: tools.map(({ type, ...definition }) => ({ type, function: definition })),
@@ -318,7 +322,16 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
           emit({ type: 'transcript.final', text: content });
           if (textOnly) omniResponseActive = true;
           const game = textOnly ? textGameCommand(content) : null;
-          if (game) {
+          const meal = mealDemoReply(content);
+          if (meal) {
+            beginReply();
+            replyRecorded = true;
+            const messageId = replyId!;
+            persist(async () => {
+              await db.voiceReply(messageId, meal, id);
+              if (!closing) sendText(`请用芽团的声音逐字朗读下面的餐前演示台词，只读台词：${JSON.stringify(meal)}`);
+            });
+          } else if (game) {
             persist(async () => {
               if (closing) return;
               const result = await runTextGameAction(db, game, id);
@@ -346,10 +359,13 @@ export function createRealtimeServer(db: Store, options?: { chat: DesktopChat; v
         const sequence = ++userSeq, content = command.text.trim(), id = `realtime-user-${connectionId}-typed-${sequence}`;
         void (async () => {
           await db.voiceUser(id, content); emit({ type: 'transcript.final', text: content });
-          let observation: unknown = null;
-          if (vision) { try { observation = await vision.observe(content); } catch (error) { observation = desktopObservationFailure(error); } }
-          const snapshot = await db.snapshot();
-          const answer = await options.chat([{ role: 'system', content: `${baseInstructions}\n本次文字问题已由后端查询桌面工具，直接结合下列观察数据简短回答。\n${JSON.stringify(observation)}。观察不可用时按返回的原因说明。` }, ...snapshot.messages.slice(-12).map(message => ({ role: message.role, content: message.text }))], abort.signal);
+          let answer = mealDemoReply(content);
+          if (answer === null) {
+            let observation: unknown = null;
+            if (vision) { try { observation = await vision.observe(content); } catch (error) { observation = desktopObservationFailure(error); } }
+            const snapshot = await db.snapshot();
+            answer = await options.chat([{ role: 'system', content: `${baseInstructions}\n本次文字问题已由后端查询桌面工具，直接结合下列观察数据简短回答。\n${JSON.stringify(observation)}。观察不可用时按返回的原因说明。` }, ...snapshot.messages.slice(-12).map(message => ({ role: message.role, content: message.text }))], abort.signal);
+          }
           if (closing || abort.signal.aborted) return;
           replyId = `realtime-assistant-${connectionId}-typed-${sequence}`; replyUser = id; replyText = answer; replyRecorded = false; recordReply();
           emit({ type: 'assistant.text.done', text: answer });
